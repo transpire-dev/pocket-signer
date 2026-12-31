@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -1018,6 +1019,7 @@ func TestControlPairingRollsBackDeviceWhenListenSigningFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read response envelope: %v", err)
 	}
+	_ = conn.Close()
 	if msgType == protocol.TypePairResponse {
 		t.Fatal("received PairResponse when ListenSigning failed; expected TypeError")
 	}
@@ -1040,5 +1042,495 @@ func TestControlPairingRollsBackDeviceWhenListenSigningFails(t *testing.T) {
 	}
 	if len(devs) != 0 {
 		t.Fatalf("device was left persisted after ListenSigning failure: %+v", devs)
+	}
+}
+
+// asyncPairingListener models a userspace TCP transport (like tailcat/gVisor):
+// server writes return immediately into an in-memory send buffer, and calling
+// Listener.Close() tears down the underlying transport immediately, discarding
+// any unread server-to-client bytes still in flight.
+type asyncPairingListener struct {
+	addr   string
+	onConn func(*transport.PeerConn)
+
+	mu     sync.Mutex
+	closed bool
+	conns  []*asyncStreamPair
+}
+
+func newAsyncPairingListener(addr string, onConn func(*transport.PeerConn)) *asyncPairingListener {
+	return &asyncPairingListener{addr: addr, onConn: onConn}
+}
+
+func (l *asyncPairingListener) Addr() string                      { return l.addr }
+func (l *asyncPairingListener) AllowClient(key.NodePublic)        {}
+func (l *asyncPairingListener) SetAllowedClients([]key.NodePublic) {}
+
+func (l *asyncPairingListener) Dial(peerKey key.NodePublic) (net.Conn, error) {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return nil, errors.New("pairing listener closed")
+	}
+	pair := newAsyncStreamPair()
+	l.conns = append(l.conns, pair)
+	l.mu.Unlock()
+
+	go l.onConn(&transport.PeerConn{Conn: pair.server, PeerKey: peerKey})
+	return pair.client, nil
+}
+
+func (l *asyncPairingListener) Close() error {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return nil
+	}
+	l.closed = true
+	conns := l.conns
+	l.conns = nil
+	l.mu.Unlock()
+
+	for _, p := range conns {
+		p.abortTransport()
+	}
+	return nil
+}
+
+func (l *asyncPairingListener) IsClosed() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.closed
+}
+
+type asyncPipe struct {
+	mu      sync.Mutex
+	cond    *sync.Cond
+	buf     bytes.Buffer
+	eof     bool
+	aborted bool
+}
+
+func newAsyncPipe() *asyncPipe {
+	p := &asyncPipe{}
+	p.cond = sync.NewCond(&p.mu)
+	return p
+}
+
+func (p *asyncPipe) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.aborted || p.eof {
+		return 0, net.ErrClosed
+	}
+	n, _ := p.buf.Write(b)
+	p.cond.Broadcast()
+	return n, nil
+}
+
+func (p *asyncPipe) Read(b []byte, deadline time.Time) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	var timer *time.Timer
+	timedOut := false
+	if !deadline.IsZero() {
+		d := time.Until(deadline)
+		if d <= 0 {
+			if p.buf.Len() == 0 && !p.aborted && !p.eof {
+				return 0, os.ErrDeadlineExceeded
+			}
+		} else {
+			timer = time.AfterFunc(d, func() {
+				p.mu.Lock()
+				timedOut = true
+				p.cond.Broadcast()
+				p.mu.Unlock()
+			})
+			defer timer.Stop()
+		}
+	}
+
+	for p.buf.Len() == 0 {
+		if p.aborted {
+			return 0, errors.New("transport torn down before delivery")
+		}
+		if p.eof {
+			return 0, io.EOF
+		}
+		if timedOut {
+			return 0, os.ErrDeadlineExceeded
+		}
+		p.cond.Wait()
+	}
+	if p.aborted {
+		return 0, errors.New("transport torn down before delivery")
+	}
+	return p.buf.Read(b)
+}
+
+func (p *asyncPipe) CloseWrite() {
+	p.mu.Lock()
+	p.eof = true
+	p.cond.Broadcast()
+	p.mu.Unlock()
+}
+
+func (p *asyncPipe) Abort() {
+	p.mu.Lock()
+	p.aborted = true
+	p.buf.Reset()
+	p.cond.Broadcast()
+	p.mu.Unlock()
+}
+
+type asyncStreamPair struct {
+	s2c    *asyncPipe
+	c2s    *asyncPipe
+	server *asyncEnd
+	client *asyncEnd
+}
+
+func newAsyncStreamPair() *asyncStreamPair {
+	s2c := newAsyncPipe()
+	c2s := newAsyncPipe()
+	return &asyncStreamPair{
+		s2c:    s2c,
+		c2s:    c2s,
+		server: &asyncEnd{r: c2s, w: s2c},
+		client: &asyncEnd{r: s2c, w: c2s},
+	}
+}
+
+func (p *asyncStreamPair) abortTransport() {
+	p.s2c.Abort()
+	p.c2s.Abort()
+}
+
+type asyncEnd struct {
+	r *asyncPipe
+	w *asyncPipe
+
+	mu           sync.Mutex
+	readDeadline time.Time
+}
+
+func (e *asyncEnd) Read(b []byte) (int, error) {
+	e.mu.Lock()
+	dl := e.readDeadline
+	e.mu.Unlock()
+	return e.r.Read(b, dl)
+}
+
+func (e *asyncEnd) Write(b []byte) (int, error) { return e.w.Write(b) }
+func (e *asyncEnd) CloseWrite() error            { e.w.CloseWrite(); return nil }
+func (e *asyncEnd) Close() error {
+	e.w.CloseWrite()
+	e.r.CloseWrite()
+	return nil
+}
+func (e *asyncEnd) LocalAddr() net.Addr  { return dummyAddr("async-local") }
+func (e *asyncEnd) RemoteAddr() net.Addr { return dummyAddr("async-remote") }
+func (e *asyncEnd) SetDeadline(t time.Time) error {
+	return e.SetReadDeadline(t)
+}
+func (e *asyncEnd) SetReadDeadline(t time.Time) error {
+	e.mu.Lock()
+	e.readDeadline = t
+	e.mu.Unlock()
+	e.r.cond.Broadcast()
+	return nil
+}
+func (e *asyncEnd) SetWriteDeadline(time.Time) error { return nil }
+
+type dummyAddr string
+
+func (a dummyAddr) Network() string { return "async" }
+func (a dummyAddr) String() string  { return string(a) }
+
+func TestControlPairingWaitsForClientToReceiveResponseBeforeClosingListener(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "ps-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	store, err := state.Open(dir)
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	memNet := transport.NewMemNetwork()
+	var pairingLn *asyncPairingListener
+	d, err := agent.NewDaemon(agent.DaemonConfig{
+		Store: store,
+		ListenSigning: func(_ context.Context, allowed []key.NodePublic, onConn func(*transport.PeerConn)) (transport.Listener, error) {
+			return memNet.Listen(allowed, onConn)
+		},
+		ListenPairing: func(_ context.Context, onConn func(*transport.PeerConn)) (transport.Listener, error) {
+			pairingLn = newAsyncPairingListener("async-pair-addr", onConn)
+			return pairingLn, nil
+		},
+		MacName: "Test-Mac",
+	})
+	if err != nil {
+		t.Fatalf("NewDaemon: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := d.Start(ctx); err != nil {
+		cancel()
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = d.Close()
+	})
+
+	ctrl := agent.NewControlClient(d.ControlSocketPath())
+	sess, err := ctrl.StartPair(ctx, "Test-Mac", 5*time.Second)
+	if err != nil {
+		t.Fatalf("StartPair: %v", err)
+	}
+	parsed, err := protocol.ParsePairingURI(sess.PairingURI)
+	if err != nil {
+		t.Fatalf("ParsePairingURI: %v", err)
+	}
+
+	waitCh := make(chan error, 1)
+	go func() {
+		_, err := ctrl.WaitPair(ctx, sess.SessionID)
+		waitCh <- err
+	}()
+
+	phonePriv := key.NewNode()
+	kp := mustGenKey(t, crypto.AlgoEd25519)
+	conn, err := pairingLn.Dial(phonePriv.Public())
+	if err != nil {
+		t.Fatalf("Dial pairing: %v", err)
+	}
+
+	if err := protocol.WriteFrame(conn, protocol.PairRequest{
+		V:          protocol.Version,
+		Type:       protocol.TypePairRequest,
+		Token:      parsed.Token,
+		DeviceID:   "dev-async",
+		DeviceName: "iPhone Air",
+		Keys: []protocol.PublicKeyInfo{
+			{ID: "k1", Label: "k1", Algorithm: kp.Algorithm, PublicKeyBlob: kp.PublicBlob, Fingerprint: kp.Fingerprint},
+		},
+	}); err != nil {
+		t.Fatalf("WriteFrame pair_request: %v", err)
+	}
+
+	// Simulate real DERP/UDP network transit delay before the phone reads PairResponse.
+	time.Sleep(60 * time.Millisecond)
+
+	var resp protocol.PairResponse
+	if err := protocol.ReadFrame(conn, &resp); err != nil {
+		_ = conn.Close()
+		t.Fatalf("ReadFrame pair_response failed (listener closed too early): %v", err)
+	}
+	if resp.Type != protocol.TypePairResponse || resp.SigningAddr == "" || resp.MacID == "" {
+		_ = conn.Close()
+		t.Fatalf("unexpected pair_response: %+v", resp)
+	}
+	_ = conn.Close()
+
+	select {
+	case err := <-waitCh:
+		if err != nil {
+			t.Fatalf("WaitPair: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for WaitPair")
+	}
+	if !pairingLn.IsClosed() {
+		t.Fatal("expected pairing listener to close after client read PairResponse and closed connection")
+	}
+}
+
+func TestControlPairingDrainTimeoutBoundsStalledClient(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "ps-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	store, err := state.Open(dir)
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	memNet := transport.NewMemNetwork()
+	var pairingLn *asyncPairingListener
+	d, err := agent.NewDaemon(agent.DaemonConfig{
+		Store: store,
+		ListenSigning: func(_ context.Context, allowed []key.NodePublic, onConn func(*transport.PeerConn)) (transport.Listener, error) {
+			return memNet.Listen(allowed, onConn)
+		},
+		ListenPairing: func(_ context.Context, onConn func(*transport.PeerConn)) (transport.Listener, error) {
+			pairingLn = newAsyncPairingListener("async-pair-stalled", onConn)
+			return pairingLn, nil
+		},
+		PairingDrainTimeout: 80 * time.Millisecond,
+		MacName:             "Test-Mac",
+	})
+	if err != nil {
+		t.Fatalf("NewDaemon: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := d.Start(ctx); err != nil {
+		cancel()
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = d.Close()
+	})
+
+	ctrl := agent.NewControlClient(d.ControlSocketPath())
+	sess, err := ctrl.StartPair(ctx, "Test-Mac", 5*time.Second)
+	if err != nil {
+		t.Fatalf("StartPair: %v", err)
+	}
+	parsed, err := protocol.ParsePairingURI(sess.PairingURI)
+	if err != nil {
+		t.Fatalf("ParsePairingURI: %v", err)
+	}
+
+	waitCh := make(chan error, 1)
+	go func() {
+		_, err := ctrl.WaitPair(ctx, sess.SessionID)
+		waitCh <- err
+	}()
+
+	phonePriv := key.NewNode()
+	conn, err := pairingLn.Dial(phonePriv.Public())
+	if err != nil {
+		t.Fatalf("Dial pairing: %v", err)
+	}
+	defer conn.Close()
+
+	if err := protocol.WriteFrame(conn, protocol.PairRequest{
+		V:          protocol.Version,
+		Type:       protocol.TypePairRequest,
+		Token:      parsed.Token,
+		DeviceID:   "dev-stalled",
+		DeviceName: "Stalled iPhone",
+	}); err != nil {
+		t.Fatalf("WriteFrame pair_request: %v", err)
+	}
+
+	var resp protocol.PairResponse
+	if err := protocol.ReadFrame(conn, &resp); err != nil {
+		t.Fatalf("ReadFrame pair_response: %v", err)
+	}
+	// Deliberately keep conn open to simulate a dropped FIN or stalled peer.
+	select {
+	case err := <-waitCh:
+		if err != nil {
+			t.Fatalf("WaitPair: %v", err)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("WaitPair hung despite PairingDrainTimeout")
+	}
+	if !pairingLn.IsClosed() {
+		t.Fatal("expected pairing listener to close after PairingDrainTimeout elapsed")
+	}
+}
+
+func TestControlPairingErrorResponseWaitsForClientReadBeforeClosingListener(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "ps-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	store, err := state.Open(dir)
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	var pairingLn *asyncPairingListener
+	d, err := agent.NewDaemon(agent.DaemonConfig{
+		Store: store,
+		ListenSigning: func(_ context.Context, _ []key.NodePublic, _ func(*transport.PeerConn)) (transport.Listener, error) {
+			return nil, errors.New("simulated signing failure")
+		},
+		ListenPairing: func(_ context.Context, onConn func(*transport.PeerConn)) (transport.Listener, error) {
+			pairingLn = newAsyncPairingListener("async-pair-err", onConn)
+			return pairingLn, nil
+		},
+		MacName: "Test-Mac",
+	})
+	if err != nil {
+		t.Fatalf("NewDaemon: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := d.Start(ctx); err != nil {
+		cancel()
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = d.Close()
+	})
+
+	ctrl := agent.NewControlClient(d.ControlSocketPath())
+	sess, err := ctrl.StartPair(ctx, "Test-Mac", 5*time.Second)
+	if err != nil {
+		t.Fatalf("StartPair: %v", err)
+	}
+	parsed, err := protocol.ParsePairingURI(sess.PairingURI)
+	if err != nil {
+		t.Fatalf("ParsePairingURI: %v", err)
+	}
+
+	waitErrCh := make(chan error, 1)
+	go func() {
+		_, err := ctrl.WaitPair(ctx, sess.SessionID)
+		waitErrCh <- err
+	}()
+
+	phonePriv := key.NewNode()
+	conn, err := pairingLn.Dial(phonePriv.Public())
+	if err != nil {
+		t.Fatalf("Dial pairing: %v", err)
+	}
+
+	if err := protocol.WriteFrame(conn, protocol.PairRequest{
+		V:          protocol.Version,
+		Type:       protocol.TypePairRequest,
+		Token:      parsed.Token,
+		DeviceID:   "dev-err-async",
+		DeviceName: "iPhone Air",
+	}); err != nil {
+		t.Fatalf("WriteFrame pair_request: %v", err)
+	}
+
+	time.Sleep(60 * time.Millisecond)
+
+	msgType, _, err := protocol.ReadEnvelope(conn)
+	_ = conn.Close()
+	if err != nil {
+		t.Fatalf("ReadEnvelope failed (listener closed too early): %v", err)
+	}
+	if msgType != protocol.TypeError {
+		t.Fatalf("response type = %q, want %q", msgType, protocol.TypeError)
+	}
+
+	select {
+	case err := <-waitErrCh:
+		if err == nil {
+			t.Fatal("WaitPair succeeded despite signing listener failure")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for WaitPair error")
 	}
 }

@@ -30,22 +30,24 @@ import (
 )
 
 const (
-	defaultPairTimeout     = 5 * time.Minute
-	pairingTokenBytes      = 32
-	pairingConnReadTimeout = 15 * time.Second
+	defaultPairTimeout         = 5 * time.Minute
+	defaultPairingDrainTimeout = 3 * time.Second
+	pairingTokenBytes          = 32
+	pairingConnReadTimeout     = 15 * time.Second
 )
 
 // DaemonConfig configures a Mac pocket-signer Daemon.
 type DaemonConfig struct {
-	Store         *state.Store
-	ListenSigning func(ctx context.Context, allowed []key.NodePublic, onConn func(*transport.PeerConn)) (transport.Listener, error)
-	ListenPairing func(ctx context.Context, onConn func(*transport.PeerConn)) (transport.Listener, error)
-	PushFactory   func(state.Config, state.Device) (push.Notifier, error)
-	Clock         func() time.Time
-	SignTimeout   time.Duration
-	Logf          func(format string, args ...any)
-	MacID         string
-	MacName       string
+	Store               *state.Store
+	ListenSigning       func(ctx context.Context, allowed []key.NodePublic, onConn func(*transport.PeerConn)) (transport.Listener, error)
+	ListenPairing       func(ctx context.Context, onConn func(*transport.PeerConn)) (transport.Listener, error)
+	PushFactory         func(state.Config, state.Device) (push.Notifier, error)
+	Clock               func() time.Time
+	SignTimeout         time.Duration
+	PairingDrainTimeout time.Duration
+	Logf                func(format string, args ...any)
+	MacID               string
+	MacName             string
 }
 
 type pairResult struct {
@@ -153,11 +155,12 @@ type Daemon struct {
 	listenSigning func(ctx context.Context, allowed []key.NodePublic, onConn func(*transport.PeerConn)) (transport.Listener, error)
 	listenPairing func(ctx context.Context, onConn func(*transport.PeerConn)) (transport.Listener, error)
 	pushFactory   func(state.Config, state.Device) (push.Notifier, error)
-	clock         func() time.Time
-	signTimeout   time.Duration
-	logf          func(format string, args ...any)
-	macID         string
-	macName       string
+	clock               func() time.Time
+	signTimeout         time.Duration
+	pairingDrainTimeout time.Duration
+	logf                func(format string, args ...any)
+	macID               string
+	macName             string
 
 	agentSocketPath   string
 	controlSocketPath string
@@ -233,23 +236,29 @@ func NewDaemon(cfg DaemonConfig) (*Daemon, error) {
 		}
 	}
 
+	pairingDrainTimeout := cfg.PairingDrainTimeout
+	if pairingDrainTimeout <= 0 {
+		pairingDrainTimeout = defaultPairingDrainTimeout
+	}
+
 	d := &Daemon{
-		store:             cfg.Store,
-		listenSigning:     cfg.ListenSigning,
-		listenPairing:     cfg.ListenPairing,
-		pushFactory:       pushFactory,
-		clock:             clock,
-		signTimeout:       cfg.SignTimeout,
-		logf:              logf,
-		macID:             macID,
-		macName:           macName,
-		agentSocketPath:   scfg.SocketPath,
-		controlSocketPath: scfg.ControlSocketPath,
-		broker:            newBroker(clock),
-		ephemeral:         newEphemeralStore(clock),
-		activeConns:       make(map[net.Conn]struct{}),
-		signingConns:      make(map[key.NodePublic]map[net.Conn]context.CancelFunc),
-		pairSessions:      make(map[string]*pairSession),
+		store:               cfg.Store,
+		listenSigning:       cfg.ListenSigning,
+		listenPairing:       cfg.ListenPairing,
+		pushFactory:         pushFactory,
+		clock:               clock,
+		signTimeout:         cfg.SignTimeout,
+		pairingDrainTimeout: pairingDrainTimeout,
+		logf:                logf,
+		macID:               macID,
+		macName:             macName,
+		agentSocketPath:     scfg.SocketPath,
+		controlSocketPath:   scfg.ControlSocketPath,
+		broker:              newBroker(clock),
+		ephemeral:           newEphemeralStore(clock),
+		activeConns:         make(map[net.Conn]struct{}),
+		signingConns:        make(map[key.NodePublic]map[net.Conn]context.CancelFunc),
+		pairSessions:        make(map[string]*pairSession),
 	}
 	d.sshAgent = &sshAgent{daemon: d}
 	return d, nil
@@ -954,7 +963,9 @@ func (d *Daemon) handlePairingConn(sess *pairSession, conn *transport.PeerConn) 
 		if errors.Is(err, state.ErrKeyAlreadyRegistered) {
 			code = "invalid_key"
 		}
-		_ = writeProtocolError(conn, code, fmt.Sprintf("persist device: %v", err))
+		if werr := writeProtocolError(conn, code, fmt.Sprintf("persist device: %v", err)); werr == nil {
+			waitPeerClose(conn, d.pairingDrainTimeout)
+		}
 		sess.finish(nil, err)
 		return
 	}
@@ -968,7 +979,9 @@ func (d *Daemon) handlePairingConn(sess *pairSession, conn *transport.PeerConn) 
 		if rbErr := d.store.RestoreDevice(dev.ID, prevDev); rbErr != nil {
 			d.logf("failed to roll back device %s after signing listener error: %v", dev.ID, rbErr)
 		}
-		_ = writeProtocolError(conn, "internal_error", fmt.Sprintf("start signing listener: %v", err))
+		if werr := writeProtocolError(conn, "internal_error", fmt.Sprintf("start signing listener: %v", err)); werr == nil {
+			waitPeerClose(conn, d.pairingDrainTimeout)
+		}
 		sess.finish(nil, err)
 		return
 	}
@@ -985,8 +998,27 @@ func (d *Daemon) handlePairingConn(sess *pairSession, conn *transport.PeerConn) 
 		return
 	}
 
-	// Immediately close pairing listener (single-use) and notify WaitPair.
+	waitPeerClose(conn, d.pairingDrainTimeout)
+
+	// Close pairing listener (single-use) and notify WaitPair.
 	sess.finish(&dev, nil)
+}
+
+// waitPeerClose half-closes the write direction (when supported) and waits up to
+// timeout for the peer to finish reading our response and close its side. On
+// userspace TCP transports like tailcat, WriteFrame returns as soon as bytes are
+// buffered locally; closing the single-use pairing listener immediately tears
+// down the WireGuard engine before the buffered response reaches the phone.
+func waitPeerClose(conn *transport.PeerConn, timeout time.Duration) {
+	if conn == nil || timeout <= 0 {
+		return
+	}
+	if cw, ok := conn.Conn.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	var buf [1]byte
+	_, _ = conn.Read(buf[:])
 }
 
 func (d *Daemon) status() (*StatusInfo, error) {
