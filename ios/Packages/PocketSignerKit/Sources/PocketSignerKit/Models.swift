@@ -197,6 +197,17 @@ public struct PayloadSummary: Codable, Sendable, Equatable {
         warnings ?? []
     }
 
+    /// Fields for card rendering, omitting `unknown_raw` entries that duplicate the
+    /// card's dedicated `Payload SHA-256 (<N> bytes)` footer.
+    public var displayFields: [PayloadField] {
+        guard kind == "unknown_raw" else { return fields }
+        let byteText = "\(payloadBytes) bytes"
+        return fields.filter { field in
+            !(field.label == "Size" && field.value == byteText)
+                && !(field.label == "SHA-256" && field.value == payloadSHA256)
+        }
+    }
+
     public init(
         kind: String,
         title: String,

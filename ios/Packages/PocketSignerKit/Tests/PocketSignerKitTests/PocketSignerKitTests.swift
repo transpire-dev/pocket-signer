@@ -1236,6 +1236,46 @@ final class PocketSignerKitTests: XCTestCase {
         XCTAssertNotNil(state.hosts.first?.lastSyncedAt)
     }
 
+    func testPayloadSummaryDisplayFieldsOmitsDuplicateUnknownRawDigestFields() {
+        let hash = "5b2f2e9f4d43debcac17827fc3daeb6b9dbaf7f162d1cb8765e50b8927269167"
+        let unknown = PayloadSummary(
+            kind: "unknown_raw",
+            title: "Unknown signing payload",
+            subtitle: nil,
+            highRisk: true,
+            warnings: ["Unrecognized signing payload"],
+            fields: [
+                PayloadField(label: "Size", value: "33 bytes"),
+                PayloadField(label: "SHA-256", value: hash),
+                PayloadField(label: "Signing key algorithm", value: "ssh-mldsa87-p384"),
+                PayloadField(label: "Signing key fingerprint", value: "SHA256:abc"),
+            ],
+            payloadSHA256: hash,
+            payloadBytes: 33
+        )
+        XCTAssertEqual(
+            unknown.displayFields.map(\.label),
+            ["Signing key algorithm", "Signing key fingerprint"],
+            "unknown_raw displayFields must omit Size and SHA-256 already shown in the card footer"
+        )
+
+        // Non-unknown summaries preserve all fields unchanged.
+        let sshsig = PayloadSummary(
+            kind: "ssh_sig",
+            title: "Sign git commit/tag (SSHSIG)",
+            subtitle: "git",
+            highRisk: false,
+            warnings: nil,
+            fields: [
+                PayloadField(label: "Namespace", value: "git"),
+                PayloadField(label: "SHA-256", value: hash),
+            ],
+            payloadSHA256: hash,
+            payloadBytes: 95
+        )
+        XCTAssertEqual(sshsig.displayFields, sshsig.fields)
+    }
+
     private func makePending(
         reqID: String,
         key: PublicKeyInfo,

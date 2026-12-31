@@ -30,7 +30,7 @@ struct ApproveView: View {
                     }
                 } else {
                     ScrollView {
-                        VStack(spacing: 16) {
+                        VStack(spacing: 12) {
                             hostPickerBar
                             if appState.pendingRequests.isEmpty {
                                 ContentUnavailableView(
@@ -67,8 +67,11 @@ struct ApproveView: View {
 
                             recentActivitySection
                         }
-                        .padding()
+                        .padding(.horizontal, 16)
+                        .padding(.top, 4)
+                        .padding(.bottom, 28)
                     }
+                    .contentMargins(.bottom, 16, for: .scrollContent)
                     .refreshable {
                         await appState.refreshPending(waitSeconds: 0)
                     }
@@ -125,18 +128,21 @@ struct ApproveView: View {
                 Spacer()
             }
         } else if let host = appState.selectedHost {
-            HStack {
+            VStack(alignment: .leading, spacing: 2) {
                 Label(host.name, systemImage: "desktopcomputer")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Spacer()
-                if let status = appState.statusMessage {
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if appState.pendingRequests.isEmpty, let status = appState.statusMessage {
                     Text(status)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -283,13 +289,14 @@ private struct ApprovalCard: View {
     let onReject: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let fields = pending.summary.displayFields
+        VStack(alignment: .leading, spacing: 10) {
             if pending.summary.highRisk {
                 highRiskBanner
             }
 
             // Visually distinct section 1: Phone-Verified Payload parsed directly from `to_sign`.
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.seal.fill")
                         .foregroundStyle(pending.summary.highRisk ? .red : .green)
@@ -306,30 +313,32 @@ private struct ApprovalCard: View {
                 }
 
                 Text(pending.summary.title)
-                    .font(.title3.weight(.semibold))
+                    .font(.headline)
 
                 if let subtitle = pending.summary.subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.subheadline)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
-                Divider()
+                if !fields.isEmpty {
+                    Divider()
 
-                ForEach(Array(pending.summary.fields.enumerated()), id: \.offset) { _, field in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(field.label)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                        Text(field.value)
-                            .font(.footnote.monospaced())
-                            .textSelection(.enabled)
+                    ForEach(Array(fields.enumerated()), id: \.offset) { _, field in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(field.label)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Text(field.value)
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                        }
                     }
                 }
 
                 Divider()
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text("Payload SHA-256 (\(pending.summary.payloadBytes) bytes)")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
@@ -339,7 +348,7 @@ private struct ApprovalCard: View {
                         .textSelection(.enabled)
                 }
             }
-            .padding(12)
+            .padding(10)
             .background(
                 RoundedRectangle(cornerRadius: 12)
                     .fill(pending.summary.highRisk ? Color.red.opacity(0.06) : Color.green.opacity(0.06))
@@ -399,24 +408,26 @@ private struct ApprovalCard: View {
             HStack(spacing: 12) {
                 Button(role: .destructive, action: onReject) {
                     Label("Reject", systemImage: "xmark.circle")
+                        .lineLimit(1)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .disabled(isBusy)
 
                 Button(action: onApprove) {
-                    Label(
-                        pending.summary.highRisk ? "Approve High-Risk" : "Approve with Face ID",
-                        systemImage: "faceid"
-                    )
-                    .frame(maxWidth: .infinity)
+                    Label("Approve", systemImage: "faceid")
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(pending.summary.highRisk ? .red : .accentColor)
+                .accessibilityLabel(
+                    pending.summary.highRisk ? "Approve High-Risk Request with Face ID" : "Approve with Face ID"
+                )
                 .disabled(isBusy)
             }
         }
-        .padding()
+        .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 16)
                 .fill(Color(.systemBackground))
@@ -434,12 +445,12 @@ private struct ApprovalCard: View {
     }
 
     private var highRiskBanner: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.title3)
+                    .font(.subheadline)
                 Text("HIGH-RISK SIGNING REQUEST")
-                    .font(.subheadline.weight(.bold))
+                    .font(.caption.weight(.bold))
             }
             if pending.summary.warningList.isEmpty {
                 Text("Verify every detail below carefully before authenticating with Face ID.")
@@ -452,8 +463,8 @@ private struct ApprovalCard: View {
             }
         }
         .foregroundStyle(.white)
-        .padding(12)
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.red))
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.red))
     }
 }
