@@ -244,6 +244,105 @@ func TestVerifyCertRejections(t *testing.T) {
 	}
 }
 
+func TestCertRejectsCertAsCAAndTrailingSigRest(t *testing.T) {
+	rootCA, err := GenerateKey(AlgoP384)
+	if err != nil {
+		t.Fatalf("GenerateKey rootCA: %v", err)
+	}
+	sub, err := GenerateKey(AlgoP384)
+	if err != nil {
+		t.Fatalf("GenerateKey sub: %v", err)
+	}
+	now := time.Unix(1798600000, 0).UTC()
+
+	// Build a valid cert to masquerade as a CA key.
+	toSignCA, unsignedCA, err := BuildCertToSign(CertParams{
+		SubjectPubBlob:  sub.PublicBlob,
+		CertType:        ssh.UserCert,
+		Serial:          1,
+		KeyID:           "not-a-ca",
+		ValidPrincipals: []string{"alice"},
+		ValidAfter:      now,
+		ValidBefore:     now.Add(time.Hour),
+		CAPubBlob:       rootCA.PublicBlob,
+	})
+	if err != nil {
+		t.Fatalf("BuildCertToSign(caCert): %v", err)
+	}
+	caCertSig, err := SignWithEnvelope(rootCA.Algorithm, rootCA.PrivateEnvelope, toSignCA)
+	if err != nil {
+		t.Fatalf("SignWithEnvelope(caCert): %v", err)
+	}
+	caCertBlob, err := FinalizeCert(unsignedCA, caCertSig)
+	if err != nil {
+		t.Fatalf("FinalizeCert(caCert): %v", err)
+	}
+
+	// Build a legitimate cert and swap its signature_key to caCertBlob.
+	validToSign, validUnsigned, err := BuildCertToSign(CertParams{
+		SubjectPubBlob:  sub.PublicBlob,
+		CertType:        ssh.UserCert,
+		Serial:          2,
+		KeyID:           "leaf",
+		ValidPrincipals: []string{"bob"},
+		ValidAfter:      now,
+		ValidBefore:     now.Add(time.Hour),
+		CAPubBlob:       rootCA.PublicBlob,
+	})
+	if err != nil {
+		t.Fatalf("BuildCertToSign(leaf): %v", err)
+	}
+
+	// Swap trailing string(CAPubBlob) in validToSign with string(caCertBlob).
+	baseLen := len(validToSign) - 4 - len(rootCA.PublicBlob)
+	var fakeToSign bytes.Buffer
+	fakeToSign.Write(validToSign[:baseLen])
+	writeSSHString(&fakeToSign, caCertBlob)
+
+	if _, err := ParseCertForSigning(fakeToSign.Bytes()); err == nil {
+		t.Errorf("ParseCertForSigning accepted certificate blob as CA key")
+	}
+
+	// Sign fakeToSign with sub's key and wrap as a cert blob to test VerifyCert and ParsePublicKeyBlob.
+	fakeSig, err := SignWithEnvelope(sub.Algorithm, sub.PrivateEnvelope, fakeToSign.Bytes())
+	if err != nil {
+		t.Fatalf("SignWithEnvelope(fake): %v", err)
+	}
+	var fakeCert bytes.Buffer
+	fakeCert.Write(fakeToSign.Bytes())
+	writeSSHString(&fakeCert, ssh.Marshal(fakeSig))
+
+	if _, err := VerifyCert(fakeCert.Bytes(), caCertBlob, now); err == nil {
+		t.Errorf("VerifyCert accepted certificate blob as CA key")
+	}
+	if _, _, err := ParsePublicKeyBlob(fakeCert.Bytes()); err == nil {
+		t.Errorf("ParsePublicKeyBlob accepted cert whose CA key is a certificate")
+	}
+
+	// Legitimate cert whose inner signature wire blob has trailing bytes must be rejected.
+	leafSig, err := SignWithEnvelope(rootCA.Algorithm, rootCA.PrivateEnvelope, validToSign)
+	if err != nil {
+		t.Fatalf("SignWithEnvelope(leaf): %v", err)
+	}
+	if _, err := FinalizeCert(validUnsigned, leafSig); err != nil {
+		t.Fatalf("FinalizeCert(leaf): %v", err)
+	}
+
+	var sigWithRest bytes.Buffer
+	sigWithRest.Write(ssh.Marshal(leafSig))
+	sigWithRest.Write([]byte{0xba, 0xad})
+	var certWithSigRest bytes.Buffer
+	certWithSigRest.Write(validToSign)
+	writeSSHString(&certWithSigRest, sigWithRest.Bytes())
+
+	if _, err := VerifyCert(certWithSigRest.Bytes(), rootCA.PublicBlob, now); err == nil {
+		t.Errorf("VerifyCert accepted trailing bytes inside signature wire blob")
+	}
+	if _, _, err := ParsePublicKeyBlob(certWithSigRest.Bytes()); err == nil {
+		t.Errorf("ParsePublicKeyBlob accepted trailing bytes inside cert signature wire blob")
+	}
+}
+
 func TestParseCertForSigningRejectsTrailingAndBadInputs(t *testing.T) {
 	ca, err := GenerateKey(AlgoP384)
 	if err != nil {

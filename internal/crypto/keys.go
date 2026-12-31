@@ -181,6 +181,9 @@ func VerifySignature(pubBlob []byte, data []byte, sig *ssh.Signature) error {
 	if sig == nil {
 		return errors.New("nil signature")
 	}
+	if len(sig.Rest) != 0 {
+		return fmt.Errorf("unexpected trailing bytes in signature: %d", len(sig.Rest))
+	}
 	algo, err := peekSSHString(pubBlob)
 	if err != nil {
 		return err
@@ -188,15 +191,12 @@ func VerifySignature(pubBlob []byte, data []byte, sig *ssh.Signature) error {
 	if algo == AlgoMLDSA44Ed25519 {
 		return verifyMLDSA44Ed25519(pubBlob, data, sig)
 	}
-	if algo == AlgoMLDSA44Ed25519Cert {
-		return errors.New("use VerifyCert for certificate blobs")
+	if _, isCert := certAlgoToKeyAlgo[algo]; isCert {
+		return fmt.Errorf("use VerifyCert for certificate blob %q", algo)
 	}
 	pub, err := ssh.ParsePublicKey(pubBlob)
 	if err != nil {
 		return fmt.Errorf("parse public key: %w", err)
-	}
-	if cert, ok := pub.(*ssh.Certificate); ok {
-		pub = cert.Key
 	}
 	if err := pub.Verify(data, sig); err != nil {
 		return fmt.Errorf("signature verification failed: %w", err)

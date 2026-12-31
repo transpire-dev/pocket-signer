@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -235,5 +236,63 @@ func TestParsePublicKeyBlobStandardLegacyKeys(t *testing.T) {
 	withTrailing := append(bytes.Clone(sshP256.Marshal()), 0x00)
 	if _, _, err := ParsePublicKeyBlob(withTrailing); err == nil {
 		t.Fatalf("expected error for trailing bytes")
+	}
+}
+
+func TestVerifySignatureRejectsCertsAndTrailingSigRest(t *testing.T) {
+	ca, err := GenerateKey(AlgoP384)
+	if err != nil {
+		t.Fatalf("GenerateKey CA: %v", err)
+	}
+	now := time.Unix(1798600000, 0).UTC()
+	msg := []byte("sig validation payload")
+
+	for _, subAlgo := range []string{AlgoP384, AlgoP521, AlgoEd25519, AlgoMLDSA44Ed25519} {
+		t.Run(subAlgo, func(t *testing.T) {
+			sub, err := GenerateKey(subAlgo)
+			if err != nil {
+				t.Fatalf("GenerateKey %s: %v", subAlgo, err)
+			}
+			sig, err := SignWithEnvelope(subAlgo, sub.PrivateEnvelope, msg)
+			if err != nil {
+				t.Fatalf("SignWithEnvelope: %v", err)
+			}
+
+			// Trailing bytes in sig.Rest must be rejected for every algorithm.
+			withRest := &ssh.Signature{
+				Format: sig.Format,
+				Blob:   bytes.Clone(sig.Blob),
+				Rest:   []byte{0xde, 0xad},
+			}
+			if err := VerifySignature(sub.PublicBlob, msg, withRest); err == nil {
+				t.Errorf("VerifySignature accepted non-empty sig.Rest for %s", subAlgo)
+			}
+
+			// Certificate blobs must be rejected uniformly by VerifySignature.
+			toSign, unsigned, err := BuildCertToSign(CertParams{
+				SubjectPubBlob:  sub.PublicBlob,
+				CertType:        ssh.UserCert,
+				Serial:          1,
+				KeyID:           "k",
+				ValidPrincipals: []string{"u"},
+				ValidAfter:      now,
+				ValidBefore:     now.Add(time.Hour),
+				CAPubBlob:       ca.PublicBlob,
+			})
+			if err != nil {
+				t.Fatalf("BuildCertToSign: %v", err)
+			}
+			caSig, err := SignWithEnvelope(ca.Algorithm, ca.PrivateEnvelope, toSign)
+			if err != nil {
+				t.Fatalf("SignWithEnvelope CA: %v", err)
+			}
+			certBlob, err := FinalizeCert(unsigned, caSig)
+			if err != nil {
+				t.Fatalf("FinalizeCert: %v", err)
+			}
+			if err := VerifySignature(certBlob, msg, sig); err == nil {
+				t.Errorf("VerifySignature accepted certificate blob for %s", subAlgo)
+			}
+		})
 	}
 }

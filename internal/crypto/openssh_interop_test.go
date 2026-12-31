@@ -195,9 +195,11 @@ func TestOpenSSHInteropCertInspect(t *testing.T) {
 				t.Fatalf("ssh-keygen -L failed for %s: %v\noutput: %s", tc.name, err, out)
 			}
 			text := string(out)
+			wantValid := "Valid: from " + params.ValidAfter.Local().Format("2006-01-02T15:04:05") + " to " + params.ValidBefore.Local().Format("2006-01-02T15:04:05")
 			for _, want := range []string{
 				"Key ID: \"" + keyID + "\"",
 				"Serial: 12345",
+				wantValid,
 				"gavin",
 				"builder",
 				"permit-pty",

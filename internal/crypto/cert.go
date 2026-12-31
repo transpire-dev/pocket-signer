@@ -79,6 +79,28 @@ func keyAlgoToCertAlgo(keyAlgo string) (string, error) {
 	}
 }
 
+func validateRawCAPublicKey(blob []byte) error {
+	caAlgo, _, err := ParsePublicKeyBlob(blob)
+	if err != nil {
+		return err
+	}
+	if _, ok := certAlgoToKeyAlgo[caAlgo]; ok {
+		return fmt.Errorf("CA key must be a raw public key, not certificate %q", caAlgo)
+	}
+	return nil
+}
+
+func unmarshalCertSignature(sigWire []byte) (*ssh.Signature, error) {
+	var sig ssh.Signature
+	if err := ssh.Unmarshal(sigWire, &sig); err != nil {
+		return nil, fmt.Errorf("unmarshal certificate signature: %w", err)
+	}
+	if len(sig.Rest) != 0 {
+		return nil, fmt.Errorf("unexpected trailing bytes in certificate signature: %d", len(sig.Rest))
+	}
+	return &sig, nil
+}
+
 func BuildCertToSign(p CertParams) (toSign []byte, unsignedCert *UnsignedCert, err error) {
 	if p.CertType != ssh.UserCert && p.CertType != ssh.HostCert {
 		return nil, nil, fmt.Errorf("invalid cert type %d (want UserCert=%d or HostCert=%d)", p.CertType, ssh.UserCert, ssh.HostCert)
@@ -91,12 +113,8 @@ func BuildCertToSign(p CertParams) (toSign []byte, unsignedCert *UnsignedCert, e
 	if err != nil {
 		return nil, nil, err
 	}
-	caAlgo, _, err := ParsePublicKeyBlob(p.CAPubBlob)
-	if err != nil {
+	if err := validateRawCAPublicKey(p.CAPubBlob); err != nil {
 		return nil, nil, fmt.Errorf("invalid CA public key: %w", err)
-	}
-	if _, ok := certAlgoToKeyAlgo[caAlgo]; ok {
-		return nil, nil, fmt.Errorf("CA key must be a raw public key, not certificate %q", caAlgo)
 	}
 	if !p.ValidBefore.After(p.ValidAfter) {
 		return nil, nil, errors.New("ValidBefore must be after ValidAfter")
@@ -167,7 +185,7 @@ func ParseCertForSigning(toSign []byte) (*ParsedCert, error) {
 }
 
 func VerifyCert(certBlob []byte, expectedCAPubBlob []byte, now time.Time) (*ParsedCert, error) {
-	if _, _, err := ParsePublicKeyBlob(expectedCAPubBlob); err != nil {
+	if err := validateRawCAPublicKey(expectedCAPubBlob); err != nil {
 		return nil, fmt.Errorf("invalid expected CA public key: %w", err)
 	}
 	parsed, r, err := parseCertPrefix(certBlob)
@@ -185,13 +203,13 @@ func VerifyCert(certBlob []byte, expectedCAPubBlob []byte, now time.Time) (*Pars
 		return nil, errors.New("certificate CA key does not match expected CA")
 	}
 
-	var sig ssh.Signature
-	if err := ssh.Unmarshal(sigWire, &sig); err != nil {
-		return nil, fmt.Errorf("unmarshal certificate signature: %w", err)
+	sig, err := unmarshalCertSignature(sigWire)
+	if err != nil {
+		return nil, err
 	}
 
 	signedLen := len(certBlob) - len(sigWire) - 4
-	if err := VerifySignature(parsed.CAPubBlob, certBlob[:signedLen], &sig); err != nil {
+	if err := VerifySignature(parsed.CAPubBlob, certBlob[:signedLen], sig); err != nil {
 		return nil, fmt.Errorf("verify certificate signature: %w", err)
 	}
 
@@ -216,9 +234,8 @@ func parseCertBlobStructure(certBlob []byte) (*ParsedCert, error) {
 	if !r.eof() {
 		return nil, fmt.Errorf("unexpected trailing bytes in certificate: %d", len(r.rest()))
 	}
-	var sig ssh.Signature
-	if err := ssh.Unmarshal(sigWire, &sig); err != nil {
-		return nil, fmt.Errorf("unmarshal certificate signature: %w", err)
+	if _, err := unmarshalCertSignature(sigWire); err != nil {
+		return nil, err
 	}
 	return parsed, nil
 }
@@ -305,7 +322,7 @@ func parseCertPrefix(data []byte) (*ParsedCert, *sshReader, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("read cert signature_key: %w", err)
 	}
-	if _, _, err := ParsePublicKeyBlob(caPubBlob); err != nil {
+	if err := validateRawCAPublicKey(caPubBlob); err != nil {
 		return nil, nil, fmt.Errorf("invalid cert CA key: %w", err)
 	}
 
