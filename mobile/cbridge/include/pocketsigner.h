@@ -1,3 +1,6 @@
+// Copyright 2027 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef POCKETSIGNER_H
 #define POCKETSIGNER_H
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2027 Gavin Carothers
+# SPDX-License-Identifier: Apache-2.0
 #
 # build-xcframework.sh — Build PocketSignerCore.xcframework for iOS (device + simulator).
 #
