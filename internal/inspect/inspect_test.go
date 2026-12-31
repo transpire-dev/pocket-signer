@@ -460,7 +460,7 @@ func TestInspectSSHCertificates(t *testing.T) {
 			CertType:        ssh.UserCert,
 			Serial:          1,
 			KeyID:           "allmyram day key",
-			ValidPrincipals: []string{"day-key"},
+			ValidPrincipals: []string{"allmyram-day-key"},
 			ValidAfter:      dayAfter,
 			ValidBefore:     dayBefore,
 			CAPubBlob:       caP384.PublicBlob,
@@ -476,9 +476,69 @@ func TestInspectSSHCertificates(t *testing.T) {
 			t.Fatalf("Subtitle = %q, want %q", s.Subtitle, "allmyram day key")
 		}
 		assertFieldContains(t, s, "Key ID", "allmyram day key")
-		assertFieldContains(t, s, "Principals", "day-key")
+		assertFieldContains(t, s, "Principals", "allmyram-day-key")
 		assertFieldContains(t, s, "Duration", "24h5m0s")
 		assertFieldContains(t, s, "Subject fingerprint", subjEd.Fingerprint)
+		if s.HighRisk {
+			t.Fatalf("unexpected warnings: %v", s.Warnings)
+		}
+	})
+
+	t.Run("day key identity comes from certificate scope", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			kind       uint32
+			id         string
+			principals []string
+			day        bool
+		}{
+			{"different ID", ssh.UserCert, "renewal", []string{"allmyram-day-key"}, true},
+			{"host", ssh.HostCert, "allmyram day key", []string{"allmyram-day-key"}, false},
+			{"extra principal", ssh.UserCert, "allmyram day key", []string{"allmyram-day-key", "alice"}, false},
+			{"wrong principal", ssh.UserCert, "allmyram day key", []string{"day-key"}, false},
+			{"unrestricted", ssh.UserCert, "allmyram day key", nil, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				payload := mustBuildCertToSign(t, crypto.CertParams{
+					SubjectPubBlob: subjP384.PublicBlob, CAPubBlob: caP384.PublicBlob,
+					CertType: tc.kind, KeyID: tc.id, ValidPrincipals: tc.principals,
+					ValidAfter: validAfter, ValidBefore: validAfter.Add(24 * time.Hour),
+				})
+				s := Inspect(payload, caP384.Algorithm, caP384.Fingerprint)
+				if s.Kind != KindSSHCertificate || (s.Title == "Sign allmyram day key certificate") != tc.day || s.HighRisk == tc.day {
+					t.Fatalf("unexpected classification: %q, high risk %v", s.Title, s.HighRisk)
+				}
+				assertFieldContains(t, s, "Key ID", tc.id)
+			})
+		}
+	})
+
+	t.Run("day key limits", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			span    time.Duration
+			options map[string]string
+			warn    bool
+		}{
+			{"maximum", 24*time.Hour + 10*time.Minute, nil, false},
+			{"overlong", 24*time.Hour + 10*time.Minute + time.Second, nil, true},
+			{"critical option", 24 * time.Hour, map[string]string{"force-command": "true"}, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				payload := mustBuildCertToSign(t, crypto.CertParams{
+					SubjectPubBlob: subjEd.PublicBlob, CAPubBlob: caP384.PublicBlob,
+					CertType: ssh.UserCert, KeyID: "allmyram day key", ValidPrincipals: []string{"allmyram-day-key"},
+					ValidAfter: validAfter, ValidBefore: validAfter.Add(tc.span), CriticalOptions: tc.options,
+				})
+				s := Inspect(payload, caP384.Algorithm, caP384.Fingerprint)
+				if s.Kind != KindSSHCertificate || s.HighRisk != tc.warn || (len(s.Warnings) > 0) != tc.warn {
+					t.Fatalf("unexpected classification: %+v", s)
+				}
+				if tc.warn && (s.Title == "Sign allmyram day key certificate" || s.Subtitle == "allmyram day key") {
+					t.Fatal("unexpected day key highlight")
+				}
+			})
+		}
 	})
 
 	t.Run("CA fingerprint mismatch warns", func(t *testing.T) {

@@ -94,15 +94,19 @@ You never touch `authorized_keys` again when you rotate laptops, add a backup ke
 
 Approve the certificate request once on your iPhone (the app displays certificate type, key ID, principals, serial, and exact validity window). With `--load-agent`, `pocket-signer agent` serves the ephemeral key + certificate locally in RAM until it expires.
 
-#### `allmyram` Day Keys
+#### Using Pocket Signer with allmyram
+
+Use a version of allmyram that supports your owner key. For a new
+installation, select the owner's fingerprint from `ssh-add -l` with
+Pocket Signer as your SSH agent. Set `OWNER_FINGERPRINT` to that value.
 
 ```bash
-./bin/pocket-signer cert mint --allmyram
+allmyram init --owner-key "$OWNER_FINGERPRINT" --agent-socket "$SSH_AUTH_SOCK"
 ```
 
-This writes `~/.config/allmyram/day-key` (`0600`) and `day-key-cert.pub` (`0644`).
-
-> **Note:** Unmodified `allmyram` currently checks `CheckOwnerKeyType` for P-256 / Ed25519 owner keys until updated to accept P-384 / P-521 / ML-DSA owner keys.
+allmyram creates and renews its day key. To renew it immediately, run
+`allmyram renew-day-key`. Pocket Signer inspects each signing request on
+the phone, including the certificate's principals and validity window.
 
 ### 5. Headless Dry-Run with `pocket-signer-sim`
 
@@ -167,7 +171,7 @@ Configure per-device push mode on your host:
 - **Phone-Verified Payloads vs. Untrusted Host Hints:**
   - The phone independently parses raw `to_sign` bytes (`ssh_userauth`, `ssh_sig`, `ssh_certificate`, `allmyram_approval`, `allmyram_revocation`, `allmyram_sink_record`, and `unknown_raw`) and refuses trailing bytes.
   - Any `client_hint` sent by the host is rendered in a muted **"Mac hint (unverified)"** box separated from the **Phone-Verified Payload**.
-  - High-risk operations (`allmyram_revocation`, unrecognized/malformed `unknown_raw` payloads, or key fingerprint mismatches) display a prominent red warning banner.
+  - High-risk operations (`allmyram_revocation`, unrecognized/malformed `unknown_raw` payloads, inconsistent allmyram day certificates, or key fingerprint mismatches) display a prominent red warning banner.
 - **`tailcat` / DERP Relay Metadata Transparency:**
   - Host-to-phone connections run over `tailcat` (WireGuard/Noise), providing end-to-end encryption and mutual authentication pinned to paired node public keys.
   - When NAT traversal routes through public Tailscale DERP relays, those relays **cannot** read challenges, payloads, or signatures, **but they can observe connection timing and endpoint IP addresses**. If you want to avoid public DERP relays entirely, pass `--derp-map-url` to `pocket-signer agent` pointing at your own private DERP map.
@@ -182,7 +186,7 @@ Do not copy private keys off your iPhone. Instead, enroll **two independent keys
 1. **Primary:** Your iPhone key (Face ID ergonomics for daily use).
 2. **Backup:** A hardware token (such as a YubiKey 5C PIV P-384 key) or a second iOS device running Pocket Signer.
 
-Authorize **both** public keys in `authorized_keys`, SSH CA trusted-user-CA lists, or `allmyram` owner allowlists. If your phone is lost or broken:
+Authorize **both** public keys in `authorized_keys` or SSH CA trusted-user-CA lists. An allmyram installation has a single owner key. If your phone is lost or broken:
 
 1. Revoke the lost phone on your host:
    ```bash

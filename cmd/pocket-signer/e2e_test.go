@@ -629,80 +629,54 @@ func TestE2ECertMintMLDSA87P384LoadAgentSignsLocally(t *testing.T) {
 	}
 }
 
-func TestE2ECertMintAllmyramDayKey(t *testing.T) {
+func TestCertMintRejectsAllmyramFlags(t *testing.T) {
+	for _, flag := range []string{"allmyram", "dir"} {
+		code, _, stderr := runCLI(t, "cert", "mint", "--"+flag, "--help")
+		if code == 0 || !strings.Contains(stderr, "flag provided but not defined: -"+flag) {
+			t.Errorf("%s: exit %d, stderr %q", flag, code, stderr)
+		}
+	}
+}
+
+// Set ALLMYRAM_BIN to test the real allmyram client through the paired agent.
+func TestE2EAllmyramRenewal(t *testing.T) {
+	bin := os.Getenv("ALLMYRAM_BIN")
+	if bin == "" {
+		t.Skip("set ALLMYRAM_BIN to a P-384 capable allmyram binary")
+	}
 	env := setupE2E(t, []string{crypto.AlgoP384})
 	ca := env.keys[crypto.AlgoP384]
-	allmyramDir := filepath.Join(env.dir, "allmyram")
-
-	pollCtx, stopPoll := context.WithCancel(context.Background())
-	var gotSummary inspect.Summary
-	errCh, approved := startAutoApprover(pollCtx, t, env.engine, env.mac.ID, func(v signer.PendingView) error {
-		gotSummary = v.Summary
-		if v.Summary.Kind != inspect.KindSSHCertificate {
-			return fmt.Errorf("got kind %q, want %q", v.Summary.Kind, inspect.KindSSHCertificate)
+	config := filepath.Join(env.dir, "allmyram", "client.json")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var days int
+	done, approvals := startAutoApprover(ctx, t, env.engine, env.mac.ID, func(v signer.PendingView) error {
+		s := v.Summary
+		if s.HighRisk {
+			return fmt.Errorf("unexpected warning: %v", s.Warnings)
+		}
+		if s.Kind == inspect.KindSSHCertificate && s.Title == "Sign allmyram day key certificate" {
+			days++
+		} else if s.Kind != inspect.KindAllmyramApproval {
+			return fmt.Errorf("unexpected request %q", s.Title)
 		}
 		return nil
 	})
-
-	code, stdout, stderr := runCLI(t,
-		"cert", "mint",
-		"--allmyram",
-		"--config-dir", env.configDir,
-		"--ca", ca.Fingerprint,
-		"--dir", allmyramDir,
-	)
-	stopPoll()
-	if err := <-errCh; err != nil {
-		t.Fatalf("approver error: %v", err)
-	}
-	if code != 0 {
-		t.Fatalf("cert mint --allmyram exited %d: stderr=%s stdout=%s", code, stderr, stdout)
-	}
-	if approved.Load() != 1 {
-		t.Fatalf("expected 1 approval, got %d", approved.Load())
-	}
-	if !strings.Contains(gotSummary.Title, "allmyram day key") && func() bool {
-		v, ok := findFieldValue(gotSummary, "Key ID")
-		return !ok || v != "allmyram day key"
-	}() {
-		t.Fatalf("phone summary did not identify allmyram day key: %+v", gotSummary)
-	}
-	if !strings.Contains(stdout, "CheckOwnerKeyType") {
-		t.Errorf("expected informational note about CheckOwnerKeyType in output, got:\n%s", stdout)
-	}
-
-	dayKeyPath := filepath.Join(allmyramDir, "day-key")
-	dayCertPath := filepath.Join(allmyramDir, "day-key-cert.pub")
-
-	keyStat, err := os.Stat(dayKeyPath)
-	if err != nil {
-		t.Fatalf("stat day-key: %v", err)
-	}
-	if perm := keyStat.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("day-key perm = %04o, want 0600", perm)
-	}
-	certStat, err := os.Stat(dayCertPath)
-	if err != nil {
-		t.Fatalf("stat day-key-cert.pub: %v", err)
-	}
-	if perm := certStat.Mode().Perm(); perm != 0o644 {
-		t.Fatalf("day-key-cert.pub perm = %04o, want 0644", perm)
-	}
-
-	inspectOut, err := exec.Command(openSSHKeygen, "-L", "-f", dayCertPath).CombinedOutput()
-	if err != nil {
-		t.Fatalf("ssh-keygen -L day-key-cert.pub failed: %v\noutput: %s", err, inspectOut)
-	}
-	text := string(inspectOut)
-	for _, want := range []string{
-		`Key ID: "allmyram day key"`,
-		"day-key",
-		ca.Fingerprint,
-		"ED25519-CERT",
+	for _, args := range [][]string{
+		{"init", "--config", config, "--agent-socket", env.agentSock, "--owner-key", ca.Fingerprint},
+		{"renew-day-key", "--config", config},
 	} {
-		if !strings.Contains(text, want) {
-			t.Errorf("ssh-keygen -L missing %q:\n%s", want, text)
+		if out, err := exec.CommandContext(ctx, bin, args...).CombinedOutput(); err != nil {
+			cancel()
+			t.Fatalf("%s: %v, %s, approver: %v", args[0], err, out, <-done)
 		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if approvals.Load() != 3 || days != 2 {
+		t.Fatalf("got %d approvals including %d day certificates", approvals.Load(), days)
 	}
 }
 
@@ -767,6 +741,16 @@ func TestE2EAllmyramWirePayloads(t *testing.T) {
 			Comment: owner.Label,
 		}
 
+		day, _, err := crypto.BuildCertToSign(crypto.CertParams{
+			SubjectPubBlob: clientKP.PublicBlob, CAPubBlob: owner.PublicBlob,
+			CertType: ssh.UserCert, KeyID: "allmyram day key",
+			ValidPrincipals: []string{"allmyram-day-key"},
+			ValidAfter:      signedAt.Add(-5 * time.Minute), ValidBefore: signedAt.Add(24 * time.Hour),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
 		cases := []struct {
 			name        string
 			payload     []byte
@@ -775,6 +759,13 @@ func TestE2EAllmyramWirePayloads(t *testing.T) {
 			wantField   string
 			wantContain string
 		}{
+			{
+				name:        "day_certificate",
+				payload:     day,
+				wantKind:    inspect.KindSSHCertificate,
+				wantField:   "Principals",
+				wantContain: "allmyram-day-key",
+			},
 			{
 				name:        "approval",
 				payload:     buildAllmyramPairPayload("allmyram-client-key-v1\x00", owner.PublicBlob, clientKP.PublicBlob),
@@ -827,8 +818,15 @@ func TestE2EAllmyramWirePayloads(t *testing.T) {
 				if got.HighRisk != tc.wantRisk {
 					t.Errorf("HighRisk = %v, want %v", got.HighRisk, tc.wantRisk)
 				}
-				if ownerFP, ok := findFieldValue(got, "Owner fingerprint"); !ok || ownerFP != owner.Fingerprint {
-					t.Errorf("Owner fingerprint = %q (ok=%v), want %q", ownerFP, ok, owner.Fingerprint)
+				ownerField := "Owner fingerprint"
+				if tc.wantKind == inspect.KindSSHCertificate {
+					ownerField = "CA fingerprint"
+					if got.Title != "Sign allmyram day key certificate" {
+						t.Errorf("day certificate title = %q", got.Title)
+					}
+				}
+				if ownerFP, ok := findFieldValue(got, ownerField); !ok || ownerFP != owner.Fingerprint {
+					t.Errorf("%s = %q (ok=%v), want %q", ownerField, ownerFP, ok, owner.Fingerprint)
 				}
 				if fv, ok := findFieldValue(got, tc.wantField); !ok || !strings.Contains(fv, tc.wantContain) {
 					t.Errorf("field %q = %q (ok=%v), want substring %q (fields=%+v)", tc.wantField, fv, ok, tc.wantContain, got.Fields)

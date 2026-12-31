@@ -21,13 +21,9 @@ import (
 )
 
 const (
-	DefaultSubjectAlgo   = "p384"
-	DefaultValidFor      = 12 * time.Hour
-	DefaultClockSkew     = 5 * time.Minute
-	AllmyramDayKeyID     = "allmyram day key"
-	AllmyramDayPrincipal = "day-key"
-	AllmyramDaySkew      = 5 * time.Minute
-	AllmyramDayLifetime  = 24 * time.Hour
+	DefaultSubjectAlgo = "p384"
+	DefaultValidFor    = 12 * time.Hour
+	DefaultClockSkew   = 5 * time.Minute
 )
 
 var certAlgorithms = map[string]struct{}{
@@ -52,14 +48,6 @@ type MintStandardOptions struct {
 	CriticalOptions map[string]string
 	OutputKeyPath   string
 	Now             func() time.Time
-}
-
-// MintAllmyramOptions configures MintAllmyramDayKey.
-type MintAllmyramOptions struct {
-	AgentSocket   string
-	CAFingerprint string
-	Dir           string
-	Now           func() time.Time
 }
 
 // MintedCert holds a newly minted ephemeral SSH user certificate and keypair.
@@ -163,29 +151,6 @@ func MintStandardUserCert(opts MintStandardOptions) (*MintedCert, error) {
 		criticalOptions: opts.CriticalOptions,
 		keyComment:      opts.KeyID,
 		outputKeyPath:   opts.OutputKeyPath,
-	})
-}
-
-// MintAllmyramDayKey mints an Ed25519 day-key certificate matching allmyram's
-// internal/trust/daykey.go specification and writes day-key (0600) and
-// day-key-cert.pub (0644) atomically into opts.Dir.
-func MintAllmyramDayKey(opts MintAllmyramOptions) (*MintedCert, error) {
-	if opts.Dir == "" {
-		return nil, errors.New("cert: output directory is required for allmyram day key")
-	}
-	now := currentTime(opts.Now)
-	return mintUserCert(mintRequest{
-		agentSocket:   opts.AgentSocket,
-		caFingerprint: opts.CAFingerprint,
-		subjectAlgo:   crypto.AlgoEd25519,
-		serial:        0,
-		keyID:         AllmyramDayKeyID,
-		principals:    []string{AllmyramDayPrincipal},
-		validAfter:    now.Add(-AllmyramDaySkew),
-		validBefore:   now.Add(AllmyramDayLifetime),
-		now:           now,
-		keyComment:    AllmyramDayKeyID,
-		outputKeyPath: filepath.Join(opts.Dir, "day-key"),
 	})
 }
 

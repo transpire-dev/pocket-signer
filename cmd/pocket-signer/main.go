@@ -81,7 +81,7 @@ Commands:
                        Run the SSH agent daemon and tailcat listeners
   pair [--name LABEL] [--timeout 2m]
                        Show pairing QR code and wait for an iPhone to pair
-  cert mint [flags]    Mint an ephemeral SSH user certificate or allmyram day key
+  cert mint [flags]    Mint an ephemeral SSH user certificate
   devices list         List paired devices
   devices revoke <id>  Revoke a paired device
   devices set-push <id> --mode none|ntfy|apns|webhook [flags]

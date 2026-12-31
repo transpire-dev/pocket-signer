@@ -26,7 +26,6 @@ import (
 	"github.com/transpire-dev/pocket-signer/internal/agent"
 	"github.com/transpire-dev/pocket-signer/internal/cert"
 	"github.com/transpire-dev/pocket-signer/internal/crypto"
-	"github.com/transpire-dev/pocket-signer/internal/inspect"
 	"github.com/transpire-dev/pocket-signer/internal/protocol"
 	"github.com/transpire-dev/pocket-signer/internal/push"
 	"github.com/transpire-dev/pocket-signer/internal/state"
@@ -67,7 +66,6 @@ type testPhoneAgent struct {
 	cancel   context.CancelFunc
 
 	mu         sync.Mutex
-	captured   []protocol.SignChallenge
 	stopPhone  chan struct{}
 	phoneDone  chan struct{}
 	customSign func(ch protocol.SignChallenge, kp *crypto.KeyPair) (*ssh.Signature, error)
@@ -201,7 +199,6 @@ func (p *testPhoneAgent) runPhoneLoop(t *testing.T) {
 		}
 		for _, ch := range pollResp.Requests {
 			p.mu.Lock()
-			p.captured = append(p.captured, ch)
 			custom := p.customSign
 			kp := p.caKeys[ch.KeyFingerprint]
 			p.mu.Unlock()
@@ -250,14 +247,6 @@ func (p *testPhoneAgent) runPhoneLoop(t *testing.T) {
 			}
 		}
 	}
-}
-
-func (p *testPhoneAgent) Captured() []protocol.SignChallenge {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	out := make([]protocol.SignChallenge, len(p.captured))
-	copy(out, p.captured)
-	return out
 }
 
 func TestNormalizeSubjectAlgo(t *testing.T) {
@@ -608,104 +597,5 @@ func TestMintRejectsBadSignatureAndWritesNoFiles(t *testing.T) {
 	}
 	if _, statErr := os.Stat(keyPath + "-cert.pub"); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("cert file should not exist on failed mint, got err=%v", statErr)
-	}
-}
-
-func TestMintAllmyramDayKey(t *testing.T) {
-	keygen := requireOpenSSH106(t)
-	now := time.Now().UTC().Truncate(time.Second)
-	pa, cas := newTestPhoneAgent(t, now, crypto.AlgoMLDSA44Ed25519)
-	ca := cas[0]
-
-	dir := filepath.Join(t.TempDir(), "daykey")
-	mc, err := cert.MintAllmyramDayKey(cert.MintAllmyramOptions{
-		AgentSocket: pa.daemon.AgentSocketPath(),
-		Dir:         dir,
-		Now:         func() time.Time { return now },
-	})
-	if err != nil {
-		t.Fatalf("MintAllmyramDayKey: %v", err)
-	}
-
-	keyPath := filepath.Join(dir, "day-key")
-	certPath := filepath.Join(dir, "day-key-cert.pub")
-
-	keyInfo, err := os.Stat(keyPath)
-	if err != nil {
-		t.Fatalf("stat day-key: %v", err)
-	}
-	if perm := keyInfo.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("day-key mode = %04o, want 0600", perm)
-	}
-	certInfo, err := os.Stat(certPath)
-	if err != nil {
-		t.Fatalf("stat day-key-cert.pub: %v", err)
-	}
-	if perm := certInfo.Mode().Perm(); perm != 0o644 {
-		t.Fatalf("day-key-cert.pub mode = %04o, want 0644", perm)
-	}
-
-	parsed, err := crypto.VerifyCert(mc.CertBlob, ca.PublicBlob, now)
-	if err != nil {
-		t.Fatalf("crypto.VerifyCert: %v", err)
-	}
-	if parsed.KeyAlgo != crypto.AlgoEd25519 {
-		t.Fatalf("KeyAlgo = %q, want %q", parsed.KeyAlgo, crypto.AlgoEd25519)
-	}
-	if parsed.CertType != ssh.UserCert {
-		t.Fatalf("CertType = %d, want %d", parsed.CertType, ssh.UserCert)
-	}
-	if parsed.KeyID != "allmyram day key" {
-		t.Fatalf("KeyID = %q, want %q", parsed.KeyID, "allmyram day key")
-	}
-	if !reflect.DeepEqual(parsed.ValidPrincipals, []string{"day-key"}) {
-		t.Fatalf("ValidPrincipals = %v, want [day-key]", parsed.ValidPrincipals)
-	}
-	if wantAfter := now.Add(-5 * time.Minute); !parsed.ValidAfter.Equal(wantAfter) {
-		t.Fatalf("ValidAfter = %s, want %s", parsed.ValidAfter, wantAfter)
-	}
-	if wantBefore := now.Add(24 * time.Hour); !parsed.ValidBefore.Equal(wantBefore) {
-		t.Fatalf("ValidBefore = %s, want %s", parsed.ValidBefore, wantBefore)
-	}
-	if len(parsed.Extensions) != 0 {
-		t.Fatalf("Extensions = %v, want empty", parsed.Extensions)
-	}
-	if len(parsed.CriticalOptions) != 0 {
-		t.Fatalf("CriticalOptions = %v, want empty", parsed.CriticalOptions)
-	}
-
-	// Verify ssh-keygen -L parses the allmyram day key certificate cleanly.
-	inspectOut, err := exec.Command(keygen, "-L", "-f", certPath).CombinedOutput()
-	if err != nil {
-		t.Fatalf("ssh-keygen -L failed: %v\noutput: %s", err, inspectOut)
-	}
-	text := string(inspectOut)
-	wantValid := "Valid: from " + parsed.ValidAfter.Local().Format("2006-01-02T15:04:05") + " to " + parsed.ValidBefore.Local().Format("2006-01-02T15:04:05")
-	for _, want := range []string{
-		"ssh-ed25519-cert-v01@openssh.com",
-		"Key ID: \"allmyram day key\"",
-		"day-key",
-		wantValid,
-		ca.Fingerprint,
-	} {
-		if !strings.Contains(text, want) {
-			t.Errorf("ssh-keygen -L missing %q:\n%s", want, text)
-		}
-	}
-
-	// Verify internal/inspect.Inspect on the actual signed payload highlights "allmyram day key".
-	captured := pa.Captured()
-	if len(captured) != 1 {
-		t.Fatalf("captured %d sign challenges, want 1", len(captured))
-	}
-	summary := inspect.Inspect(captured[0].ToSign, captured[0].Algorithm, captured[0].KeyFingerprint)
-	if summary.Kind != inspect.KindSSHCertificate {
-		t.Fatalf("summary.Kind = %q, want %q", summary.Kind, inspect.KindSSHCertificate)
-	}
-	if summary.HighRisk {
-		t.Fatalf("summary.HighRisk = true, warnings = %v", summary.Warnings)
-	}
-	if !strings.Contains(summary.Title, "allmyram day key") && summary.Subtitle != "allmyram day key" {
-		t.Fatalf("expected inspect summary to highlight %q, got title=%q subtitle=%q", "allmyram day key", summary.Title, summary.Subtitle)
 	}
 }

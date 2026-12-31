@@ -34,7 +34,10 @@ const (
 	allmyramRevocationPrefix = "allmyram-revoke-v1\x00"
 	allmyramSinkRecordPrefix = "allmyram-sink-record-v1\x00"
 	allmyramDayKeyID         = "allmyram day key"
-	sshsigMagic              = "SSHSIG"
+	allmyramDayPrincipal     = "allmyram-day-key"
+	// allmyram allows five minutes of clock skew at each end.
+	maxDaySpan  = 24*time.Hour + 10*time.Minute
+	sshsigMagic = "SSHSIG"
 
 	sshMsgUserAuthRequest = 50
 	allmyramNodeKeySize   = 32
@@ -334,10 +337,6 @@ func inspectCertificate(toSign []byte, signingFP string) (Summary, error) {
 
 	title := fmt.Sprintf("Sign SSH %s certificate", strings.ToLower(certTypeLabel))
 	subtitle := parsed.KeyID
-	if parsed.KeyID == allmyramDayKeyID {
-		title = "Sign allmyram day key certificate"
-		subtitle = allmyramDayKeyID
-	}
 
 	highRisk := false
 	var warnings []string
@@ -348,6 +347,31 @@ func inspectCertificate(toSign []byte, signingFP string) (Summary, error) {
 	if !parsed.ValidBefore.After(parsed.ValidAfter) {
 		warnings = append(warnings, "Certificate validity end is not after validity start")
 		highRisk = true
+	}
+
+	// The requesting host chooses the key ID. Only the signed certificate
+	// type and sole principal identify an allmyram day key.
+	dayScope := parsed.CertType == ssh.UserCert && len(parsed.ValidPrincipals) == 1 &&
+		parsed.ValidPrincipals[0] == allmyramDayPrincipal
+	if dayScope {
+		if parsed.ValidBefore.Sub(parsed.ValidAfter) > maxDaySpan {
+			warnings = append(warnings, "Certificate exceeds the allmyram day key lifetime")
+			highRisk = true
+		}
+		if len(parsed.CriticalOptions) != 0 {
+			warnings = append(warnings, "allmyram rejects day keys with critical options")
+			highRisk = true
+		}
+		if !highRisk {
+			title = "Sign allmyram day key certificate"
+			subtitle = allmyramDayKeyID
+		}
+	} else if parsed.KeyID == allmyramDayKeyID {
+		warnings = append(warnings, "The key ID claims an allmyram day key but the certificate must be a user certificate solely for allmyram-day-key")
+		highRisk = true
+	}
+	if highRisk && subtitle == allmyramDayKeyID {
+		subtitle = ""
 	}
 
 	principals := "(none)"

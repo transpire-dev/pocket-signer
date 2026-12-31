@@ -41,8 +41,8 @@ func TestCertMatrixBuildFinalizeVerifyParse(t *testing.T) {
 					ValidBefore:     now.Add(12 * time.Hour),
 					CriticalOptions: map[string]string{"force-command": "/usr/bin/true"},
 					Extensions: map[string]string{
-						"permit-pty":             "",
-						"permit-user-rc":         "",
+						"permit-pty":              "",
+						"permit-user-rc":          "",
 						"permit-agent-forwarding": "",
 					},
 					CAPubBlob: ca.PublicBlob,
@@ -422,7 +422,7 @@ func TestAllmyramDayKeyCertSignedByPocketSignerCAs(t *testing.T) {
 		t.Fatalf("GenerateKey dayKey: %v", err)
 	}
 	now := time.Unix(1798600000, 0).UTC()
-	for _, caAlgo := range []string{AlgoP384, AlgoP521, AlgoMLDSA44Ed25519} {
+	for _, caAlgo := range []string{AlgoP384, AlgoP521, AlgoMLDSA44Ed25519, AlgoMLDSA87P384} {
 		t.Run(caAlgo, func(t *testing.T) {
 			ca, err := GenerateKey(caAlgo)
 			if err != nil {
@@ -432,7 +432,7 @@ func TestAllmyramDayKeyCertSignedByPocketSignerCAs(t *testing.T) {
 				SubjectPubBlob:  dayKey.PublicBlob,
 				CertType:        ssh.UserCert,
 				KeyID:           "allmyram day key",
-				ValidPrincipals: []string{"day-key"},
+				ValidPrincipals: []string{"allmyram-day-key"},
 				ValidAfter:      now.Add(-5 * time.Minute),
 				ValidBefore:     now.Add(24 * time.Hour),
 				CAPubBlob:       ca.PublicBlob,
@@ -453,7 +453,7 @@ func TestAllmyramDayKeyCertSignedByPocketSignerCAs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("VerifyCert: %v", err)
 			}
-			if parsed.KeyID != "allmyram day key" || !slices.Equal(parsed.ValidPrincipals, []string{"day-key"}) {
+			if parsed.KeyID != "allmyram day key" || !slices.Equal(parsed.ValidPrincipals, []string{"allmyram-day-key"}) {
 				t.Fatalf("unexpected day-key cert fields: %+v", parsed)
 			}
 		})
