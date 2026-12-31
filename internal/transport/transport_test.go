@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -293,6 +295,84 @@ func TestListenTailcatValidation(t *testing.T) {
 	if _, err := ListenTailcat(ctx, ServerConfig{Identity: id}, []key.NodePublic{peer}, nil); err == nil {
 		t.Error("ListenTailcat(nil onConn) returned nil, want error")
 	}
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := ListenTailcat(canceled, ServerConfig{Identity: id}, []key.NodePublic{peer}, func(*PeerConn) {}); !errors.Is(err, context.Canceled) {
+		t.Errorf("ListenTailcat(canceled ctx) = %v, want context.Canceled", err)
+	}
+	if _, err := ListenTailcatPairing(canceled, "", func(*PeerConn) {}); !errors.Is(err, context.Canceled) {
+		t.Errorf("ListenTailcatPairing(canceled ctx) = %v, want context.Canceled", err)
+	}
+}
+
+func TestListenerCloseReleasesContextHook(t *testing.T) {
+	t.Run("tailcatListener", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var fired atomic.Bool
+		var stopped atomic.Bool
+		l := &tailcatListener{}
+		stop := context.AfterFunc(ctx, func() {
+			fired.Store(true)
+			_ = l.Close()
+		})
+		l.stopCtx = func() bool {
+			ok := stop()
+			stopped.Store(ok)
+			return ok
+		}
+
+		if err := l.Close(); err != nil {
+			t.Fatalf("first Close: %v", err)
+		}
+		if !stopped.Load() {
+			t.Fatal("expected Close to unregister context.AfterFunc hook before cancel")
+		}
+		// Calling Close again must be idempotent.
+		if err := l.Close(); err != nil {
+			t.Fatalf("second Close: %v", err)
+		}
+		cancel()
+		time.Sleep(10 * time.Millisecond)
+		if fired.Load() {
+			t.Fatal("context.AfterFunc callback fired after Close")
+		}
+	})
+
+	t.Run("pairingListener", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var fired atomic.Bool
+		var stopped atomic.Bool
+		l := &pairingListener{}
+		stop := context.AfterFunc(ctx, func() {
+			fired.Store(true)
+			_ = l.Close()
+		})
+		l.stopCtx = func() bool {
+			ok := stop()
+			stopped.Store(ok)
+			return ok
+		}
+
+		if err := l.Close(); err != nil {
+			t.Fatalf("first Close: %v", err)
+		}
+		if !stopped.Load() {
+			t.Fatal("expected Close to unregister context.AfterFunc hook before cancel")
+		}
+		if err := l.Close(); err != nil {
+			t.Fatalf("second Close: %v", err)
+		}
+		cancel()
+		time.Sleep(10 * time.Millisecond)
+		if fired.Load() {
+			t.Fatal("context.AfterFunc callback fired after Close")
+		}
+	})
 }
 
 func TestNewTailcatDialerValidation(t *testing.T) {

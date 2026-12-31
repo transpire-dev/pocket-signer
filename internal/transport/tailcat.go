@@ -88,6 +88,9 @@ func ListenTailcat(ctx context.Context, cfg ServerConfig, allowed []key.NodePubl
 	if err := RefuseDebugAddr(); err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if len(allowed) == 0 {
 		return nil, errors.New("transport: refusing to listen with an empty allow list")
 	}
@@ -114,15 +117,16 @@ func ListenTailcat(ctx context.Context, cfg ServerConfig, allowed []key.NodePubl
 	if err != nil {
 		return nil, err
 	}
-	l.srv = srv
 	addr := string(srv.TailcatAddr())
 	l.addr = addr
 	l.secret.Store(addr)
 
-	go func() {
-		<-ctx.Done()
-		_ = l.Close()
-	}()
+	l.mu.Lock()
+	l.srv = srv
+	// context.AfterFunc runs its callback in a separate goroutine, so calling
+	// it under l.mu cannot deadlock and ensures l.stopCtx is set before Close.
+	l.stopCtx = context.AfterFunc(ctx, func() { _ = l.Close() })
+	l.mu.Unlock()
 
 	l.logf("tailcat signing listener started; address %s", Redact(addr, addr))
 	return l, nil
@@ -141,6 +145,7 @@ type tailcatListener struct {
 
 	mu      sync.Mutex
 	srv     *tailcat.Server
+	stopCtx func() bool
 	allowed map[key.NodePublic]bool
 	byAddr  map[netip.Addr]key.NodePublic
 	closed  bool
@@ -320,8 +325,13 @@ func (l *tailcatListener) Close() error {
 	l.closed = true
 	srv := l.srv
 	l.srv = nil
+	stopCtx := l.stopCtx
+	l.stopCtx = nil
 	l.mu.Unlock()
 
+	if stopCtx != nil {
+		stopCtx()
+	}
 	if srv != nil {
 		return srv.Close()
 	}
@@ -335,6 +345,9 @@ func (l *tailcatListener) Close() error {
 // tailcat's WireGuard peer status via NodeAddr.
 func ListenTailcatPairing(ctx context.Context, derpMapURL string, onConn func(*PeerConn)) (Listener, error) {
 	if err := RefuseDebugAddr(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if onConn == nil {
@@ -369,10 +382,12 @@ func ListenTailcatPairing(ctx context.Context, derpMapURL string, onConn func(*P
 	l.addr = addr
 	l.secret.Store(addr)
 
-	go func() {
-		<-ctx.Done()
-		_ = l.Close()
-	}()
+	l.mu.Lock()
+	l.srv = srv
+	// context.AfterFunc runs its callback in a separate goroutine, so calling
+	// it under l.mu cannot deadlock and ensures l.stopCtx is set before Close.
+	l.stopCtx = context.AfterFunc(ctx, func() { _ = l.Close() })
+	l.mu.Unlock()
 	return l, nil
 }
 
@@ -382,9 +397,10 @@ type pairingListener struct {
 	secret atomic.Value
 	addr   string
 
-	mu     sync.Mutex
-	srv    *tailcat.Server
-	closed bool
+	mu      sync.Mutex
+	srv     *tailcat.Server
+	stopCtx func() bool
+	closed  bool
 }
 
 func (l *pairingListener) handleConn(c net.Conn) {
@@ -445,7 +461,12 @@ func (l *pairingListener) Close() error {
 	l.closed = true
 	srv := l.srv
 	l.srv = nil
+	stopCtx := l.stopCtx
+	l.stopCtx = nil
 	l.mu.Unlock()
+	if stopCtx != nil {
+		stopCtx()
+	}
 	if srv != nil {
 		return srv.Close()
 	}
