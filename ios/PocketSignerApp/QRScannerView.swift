@@ -161,9 +161,11 @@ private final class CameraQRViewController: UIViewController, AVCaptureMetadataO
         case .authorized:
             configureAndStartSession()
         case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .video) { granted in
-                Task { @MainActor in
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
                     if granted {
+                        guard self.view.window != nil else { return }
                         self.configureAndStartSession()
                     } else {
                         self.onPermissionDenied?()

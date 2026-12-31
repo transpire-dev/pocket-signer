@@ -27,8 +27,8 @@ usage() {
     cat <<EOF
 Usage: $(basename "$0") [--fix] [-h|--help]
 
-Verify that all tracked source, script, build-config, plist, entitlement, and
-SVG files carry a Copyright + SPDX-License-Identifier: ${SPDX_ID} header.
+Verify that all tracked source, script, build-config, plist, entitlement,
+privacy manifest, and SVG files carry a Copyright + SPDX-License-Identifier: ${SPDX_ID} header.
 
 Options:
   --fix       Insert missing headers into tracked files in place

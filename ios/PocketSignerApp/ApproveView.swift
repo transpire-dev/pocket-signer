@@ -22,6 +22,7 @@ struct ApproveView: View {
                                 Image(systemName: "arrow.clockwise")
                             }
                         }
+                        .accessibilityLabel("Refresh Pending Requests")
                         .disabled(appState.isBusy || appState.selectedHost == nil)
                     }
                 }

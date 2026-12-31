@@ -10,16 +10,13 @@ import UIKit
 /// and Settings in a toolbar sheet.
 struct WideDashboardView: View {
     @Bindable var appState: AppState
+    let onShowSettings: () -> Void
+    let onShowNewKey: () -> Void
+    let onShowPair: () -> Void
+    let onRequestRename: (PublicKeyInfo) -> Void
+    let onRequestDelete: (PublicKeyInfo) -> Void
 
-    @State private var showingSettings = false
-    @State private var showingNewKeySheet = false
-    @State private var showingPairSheet = false
     @State private var copiedKeyID: String?
-    @State private var keyToDelete: PublicKeyInfo?
-    @State private var keyToRename: PublicKeyInfo?
-    @State private var renameDraft: String = ""
-    @State private var manualURI: String = ""
-    @State private var deviceName: String = UIDevice.current.name
 
     var body: some View {
         NavigationStack {
@@ -52,74 +49,10 @@ struct WideDashboardView: View {
                     .accessibilityLabel("Refresh Pending Requests")
                     .disabled(appState.isBusy || appState.selectedHost == nil)
 
-                    Button {
-                        showingSettings = true
-                    } label: {
+                    Button(action: onShowSettings) {
                         Image(systemName: "gear")
                     }
                     .accessibilityLabel("Settings")
-                }
-            }
-            .sheet(isPresented: $showingSettings) {
-                SettingsView(appState: appState, showDoneButton: true)
-            }
-            .sheet(isPresented: $showingNewKeySheet) {
-                NewKeySheet(appState: appState)
-            }
-            .sheet(isPresented: $showingPairSheet) {
-                PairMacSheet(
-                    appState: appState,
-                    initialURI: appState.pendingPairingURI?.rawURI ?? manualURI,
-                    deviceName: $deviceName
-                )
-            }
-            .confirmationDialog(
-                "Delete Key?",
-                isPresented: Binding(
-                    get: { keyToDelete != nil },
-                    set: { if !$0 { keyToDelete = nil } }
-                ),
-                presenting: keyToDelete
-            ) { key in
-                Button("Delete '\(key.label)'", role: .destructive) {
-                    Task { await appState.deleteKey(key) }
-                }
-            } message: { _ in
-                Text("This permanently removes the private key from this device. It cannot be recovered.")
-            }
-            .alert(
-                "Rename Key",
-                isPresented: Binding(
-                    get: { keyToRename != nil },
-                    set: { if !$0 { keyToRename = nil } }
-                ),
-                presenting: keyToRename
-            ) { key in
-                TextField("Key Label", text: $renameDraft)
-                    .autocorrectionDisabled()
-                Button("Save") {
-                    let target = key
-                    let draft = renameDraft
-                    keyToRename = nil
-                    Task { await appState.renameKey(target, to: draft) }
-                }
-                .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.isBusy)
-                Button("Cancel", role: .cancel) {
-                    keyToRename = nil
-                }
-            } message: { _ in
-                Text("Updates this key's label locally and syncs it to paired Macs.")
-            }
-            .onAppear {
-                if let pending = appState.pendingPairingURI {
-                    manualURI = pending.rawURI
-                    showingPairSheet = true
-                }
-            }
-            .onChange(of: appState.pendingPairingURI) { _, newValue in
-                if let newValue {
-                    manualURI = newValue.rawURI
-                    showingPairSheet = true
                 }
             }
         }
@@ -153,17 +86,12 @@ struct WideDashboardView: View {
                                     }
                                 }
                             },
-                            onRename: {
-                                renameDraft = key.label
-                                keyToRename = key
-                            },
-                            onDelete: {
-                                keyToDelete = key
-                            }
+                            onRename: { onRequestRename(key) },
+                            onDelete: { onRequestDelete(key) }
                         )
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
-                                keyToDelete = key
+                                onRequestDelete(key)
                             } label: {
                                 Label("Delete", systemImage: "trash")
                             }
@@ -176,9 +104,7 @@ struct WideDashboardView: View {
                         .font(.headline)
                         .foregroundStyle(.primary)
                     Spacer()
-                    Button {
-                        showingNewKeySheet = true
-                    } label: {
+                    Button(action: onShowNewKey) {
                         Label("New Key", systemImage: "plus")
                             .font(.subheadline)
                     }
@@ -226,9 +152,7 @@ struct WideDashboardView: View {
                         .font(.headline)
                         .foregroundStyle(.primary)
                     Spacer()
-                    Button {
-                        showingPairSheet = true
-                    } label: {
+                    Button(action: onShowPair) {
                         Label("Pair", systemImage: "qrcode.viewfinder")
                             .font(.subheadline)
                     }

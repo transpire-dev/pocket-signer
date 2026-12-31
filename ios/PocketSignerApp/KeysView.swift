@@ -7,11 +7,10 @@ import UIKit
 
 struct KeysView: View {
     @Bindable var appState: AppState
-    @State private var showingNewKeySheet = false
+    let onShowNewKey: () -> Void
+    let onRequestRename: (PublicKeyInfo) -> Void
+    let onRequestDelete: (PublicKeyInfo) -> Void
     @State private var copiedKeyID: String?
-    @State private var keyToDelete: PublicKeyInfo?
-    @State private var keyToRename: PublicKeyInfo?
-    @State private var renameDraft: String = ""
 
     var body: some View {
         NavigationStack {
@@ -39,17 +38,12 @@ struct KeysView: View {
                                         }
                                     }
                                 },
-                                onRename: {
-                                    renameDraft = key.label
-                                    keyToRename = key
-                                },
-                                onDelete: {
-                                    keyToDelete = key
-                                }
+                                onRename: { onRequestRename(key) },
+                                onDelete: { onRequestDelete(key) }
                             )
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button(role: .destructive) {
-                                    keyToDelete = key
+                                    onRequestDelete(key)
                                 } label: {
                                     Label("Delete", systemImage: "trash")
                                 }
@@ -61,53 +55,11 @@ struct KeysView: View {
             .navigationTitle("Keys")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingNewKeySheet = true
-                    } label: {
+                    Button(action: onShowNewKey) {
                         Label("New Key", systemImage: "plus")
                     }
                     .disabled(appState.isBusy)
                 }
-            }
-            .sheet(isPresented: $showingNewKeySheet) {
-                NewKeySheet(appState: appState)
-            }
-            .confirmationDialog(
-                "Delete Key?",
-                isPresented: Binding(
-                    get: { keyToDelete != nil },
-                    set: { if !$0 { keyToDelete = nil } }
-                ),
-                presenting: keyToDelete
-            ) { key in
-                Button("Delete '\(key.label)'", role: .destructive) {
-                    Task { await appState.deleteKey(key) }
-                }
-            } message: { key in
-                Text("This permanently removes the private key from this device. It cannot be recovered.")
-            }
-            .alert(
-                "Rename Key",
-                isPresented: Binding(
-                    get: { keyToRename != nil },
-                    set: { if !$0 { keyToRename = nil } }
-                ),
-                presenting: keyToRename
-            ) { key in
-                TextField("Key Label", text: $renameDraft)
-                    .autocorrectionDisabled()
-                Button("Save") {
-                    let target = key
-                    let draft = renameDraft
-                    keyToRename = nil
-                    Task { await appState.renameKey(target, to: draft) }
-                }
-                .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.isBusy)
-                Button("Cancel", role: .cancel) {
-                    keyToRename = nil
-                }
-            } message: { _ in
-                Text("Updates this key's label locally and syncs it to paired Macs.")
             }
         }
     }

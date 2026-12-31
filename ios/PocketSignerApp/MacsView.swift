@@ -7,9 +7,7 @@ import UIKit
 
 struct MacsView: View {
     @Bindable var appState: AppState
-    @State private var showingPairSheet = false
-    @State private var manualURI: String = ""
-    @State private var deviceName: String = UIDevice.current.name
+    let onShowPair: () -> Void
 
     var body: some View {
         NavigationStack {
@@ -49,31 +47,10 @@ struct MacsView: View {
             .navigationTitle("Macs")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingPairSheet = true
-                    } label: {
+                    Button(action: onShowPair) {
                         Label("Pair Mac", systemImage: "qrcode.viewfinder")
                     }
                     .disabled(appState.isBusy)
-                }
-            }
-            .sheet(isPresented: $showingPairSheet) {
-                PairMacSheet(
-                    appState: appState,
-                    initialURI: appState.pendingPairingURI?.rawURI ?? manualURI,
-                    deviceName: $deviceName
-                )
-            }
-            .onAppear {
-                if let pending = appState.pendingPairingURI {
-                    manualURI = pending.rawURI
-                    showingPairSheet = true
-                }
-            }
-            .onChange(of: appState.pendingPairingURI) { _, newValue in
-                if let newValue {
-                    manualURI = newValue.rawURI
-                    showingPairSheet = true
                 }
             }
         }
@@ -211,6 +188,11 @@ struct PairMacSheet: View {
                         appState.pendingPairingURI = nil
                         dismiss()
                     }
+                }
+            }
+            .onChange(of: appState.pendingPairingURI) { _, newValue in
+                if let newValue {
+                    uriText = newValue.rawURI
                 }
             }
         }
