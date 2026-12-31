@@ -1,0 +1,662 @@
+package signer_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+	sshagent "golang.org/x/crypto/ssh/agent"
+	"tailscale.com/types/key"
+
+	"pocketsigner.org/internal/agent"
+	"pocketsigner.org/internal/crypto"
+	"pocketsigner.org/internal/inspect"
+	"pocketsigner.org/internal/protocol"
+	"pocketsigner.org/internal/push"
+	"pocketsigner.org/internal/signer"
+	"pocketsigner.org/internal/state"
+	"pocketsigner.org/internal/transport"
+)
+
+type rawPublicKey struct {
+	format string
+	blob   []byte
+}
+
+func (k rawPublicKey) Type() string    { return k.format }
+func (k rawPublicKey) Marshal() []byte { return bytes.Clone(k.blob) }
+func (k rawPublicKey) Verify(data []byte, sig *ssh.Signature) error {
+	return crypto.VerifySignature(k.blob, data, sig)
+}
+
+type noopNotifier struct{}
+
+func (noopNotifier) Wake(context.Context, string) error { return nil }
+
+func buildSSHUserAuthPayload(t *testing.T, username string, pubBlob []byte, algo string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	writeBytes := func(b []byte) {
+		var lenBuf [4]byte
+		lenBuf[0] = byte(len(b) >> 24)
+		lenBuf[1] = byte(len(b) >> 16)
+		lenBuf[2] = byte(len(b) >> 8)
+		lenBuf[3] = byte(len(b))
+		buf.Write(lenBuf[:])
+		buf.Write(b)
+	}
+	writeString := func(s string) { writeBytes([]byte(s)) }
+
+	writeBytes([]byte("test-session-id-0123456789abcdef"))
+	buf.WriteByte(50) // SSH_MSG_USERAUTH_REQUEST
+	writeString(username)
+	writeString("ssh-connection")
+	writeString("publickey")
+	buf.WriteByte(1) // has signature
+	writeString(algo)
+	writeBytes(pubBlob)
+	return buf.Bytes()
+}
+
+type testMac struct {
+	daemon  *agent.Daemon
+	control *agent.ControlClient
+	net     *transport.MemNetwork
+	store   *state.Store
+	sock    string
+	cancel  context.CancelFunc
+}
+
+func startTestMac(t *testing.T) *testMac {
+	t.Helper()
+	// Use /tmp so Unix socket paths stay well under macOS's 104-byte sun_path limit.
+	base, err := os.MkdirTemp("/tmp", "ps-mac-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	dir := filepath.Join(base, "s")
+	st, err := state.Open(dir)
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	cfg, err := st.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	cfg.SignTimeoutSeconds = 30
+	if err := st.SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	mem := transport.NewMemNetwork()
+	d, err := agent.NewDaemon(agent.DaemonConfig{
+		Store: st,
+		ListenSigning: func(_ context.Context, allowed []key.NodePublic, onConn func(*transport.PeerConn)) (transport.Listener, error) {
+			return mem.Listen(allowed, onConn)
+		},
+		ListenPairing: func(_ context.Context, onConn func(*transport.PeerConn)) (transport.Listener, error) {
+			return mem.ListenPairing(onConn)
+		},
+		PushFactory: func(state.Config, state.Device) (push.Notifier, error) {
+			return noopNotifier{}, nil
+		},
+		MacID:   "mac-test-1",
+		MacName: "Test MacBook",
+		Logf:    func(string, ...any) {},
+	})
+	if err != nil {
+		t.Fatalf("agent.NewDaemon: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := d.Start(ctx); err != nil {
+		cancel()
+		t.Fatalf("daemon.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = d.Close()
+	})
+
+	return &testMac{
+		daemon:  d,
+		control: agent.NewControlClient(cfg.ControlSocketPath),
+		net:     mem,
+		store:   st,
+		sock:    cfg.SocketPath,
+		cancel:  cancel,
+	}
+}
+
+func (m *testMac) dialSSHAgent(t *testing.T) (sshagent.ExtendedAgent, func()) {
+	t.Helper()
+	conn, err := net.Dial("unix", m.sock)
+	if err != nil {
+		t.Fatalf("dial agent socket: %v", err)
+	}
+	return sshagent.NewClient(conn), func() { _ = conn.Close() }
+}
+
+func pairPhone(t *testing.T, ctx context.Context, mac *testMac, eng *signer.Engine, deviceName, apnsToken string) signer.PairedMac {
+	t.Helper()
+	sess, err := mac.control.StartPair(ctx, "Test MacBook", 30*time.Second)
+	if err != nil {
+		t.Fatalf("StartPair: %v", err)
+	}
+
+	waitDone := make(chan error, 1)
+	go func() {
+		_, err := mac.control.WaitPair(ctx, sess.SessionID)
+		waitDone <- err
+	}()
+
+	paired, err := eng.Pair(ctx, sess.PairingURI, deviceName, apnsToken)
+	if err != nil {
+		t.Fatalf("eng.Pair: %v", err)
+	}
+	if err := <-waitDone; err != nil {
+		t.Fatalf("WaitPair: %v", err)
+	}
+	return paired
+}
+
+func newTestEngine(t *testing.T, mem *transport.MemNetwork) (*signer.Engine, string) {
+	t.Helper()
+	phoneDir := filepath.Join(t.TempDir(), "phone")
+	vault, err := signer.NewFileKeyVault(filepath.Join(phoneDir, "keys"))
+	if err != nil {
+		t.Fatalf("NewFileKeyVault: %v", err)
+	}
+	eng, err := signer.NewEngine(phoneDir, vault, func(k key.NodePrivate) (transport.Dialer, error) {
+		return mem.Dialer(k), nil
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	return eng, phoneDir
+}
+
+func TestFullPhoneMacRoundTrip(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	mac := startTestMac(t)
+	eng, phoneDir := newTestEngine(t, mac.net)
+
+	// 1. Generate P-384 and hybrid PQ keys on the phone.
+	p384Key, err := eng.GenerateKey(crypto.AlgoP384, "Work P-384")
+	if err != nil {
+		t.Fatalf("GenerateKey(P384): %v", err)
+	}
+	pqKey, err := eng.GenerateKey(crypto.AlgoMLDSA44Ed25519, "Prod PQ")
+	if err != nil {
+		t.Fatalf("GenerateKey(MLDSA44Ed25519): %v", err)
+	}
+
+	keys, err := eng.ListKeys()
+	if err != nil {
+		t.Fatalf("ListKeys: %v", err)
+	}
+	if len(keys) != 2 {
+		t.Fatalf("ListKeys len = %d, want 2", len(keys))
+	}
+
+	// 2. Pair via PairingURI.
+	paired := pairPhone(t, ctx, mac, eng, "Gavin iPhone", "apns-tok-1")
+	if paired.ID != "mac-test-1" || paired.Name != "Test MacBook" || paired.SigningAddr == "" {
+		t.Fatalf("unexpected PairedMac: %+v", paired)
+	}
+
+	macs, err := eng.ListMacs()
+	if err != nil {
+		t.Fatalf("ListMacs: %v", err)
+	}
+	if len(macs) != 1 || macs[0].ID != paired.ID {
+		t.Fatalf("ListMacs = %+v, want [%s]", macs, paired.ID)
+	}
+
+	// Verify Mac cached both keys.
+	macKeys, err := mac.control.ListKeys()
+	if err != nil {
+		t.Fatalf("control.ListKeys: %v", err)
+	}
+	if len(macKeys) != 2 {
+		t.Fatalf("Mac cached keys = %d, want 2", len(macKeys))
+	}
+
+	sshClient, closeClient := mac.dialSSHAgent(t)
+	defer closeClient()
+
+	// 3. Trigger SIGN_REQUEST for both P-384 and MLDSA44-Ed25519, poll, inspect, approve.
+	for _, tc := range []struct {
+		name string
+		key  protocol.PublicKeyInfo
+		user string
+	}{
+		{"p384", p384Key, "alice"},
+		{"mldsa44-ed25519", pqKey, "deploy"},
+	} {
+		t.Run("approve_"+tc.name, func(t *testing.T) {
+			toSign := buildSSHUserAuthPayload(t, tc.user, tc.key.PublicKeyBlob, tc.key.Algorithm)
+			type signRes struct {
+				sig *ssh.Signature
+				err error
+			}
+			resCh := make(chan signRes, 1)
+			go func() {
+				sig, err := sshClient.Sign(rawPublicKey{format: tc.key.Algorithm, blob: tc.key.PublicKeyBlob}, toSign)
+				resCh <- signRes{sig: sig, err: err}
+			}()
+
+			views, err := eng.PollPending(ctx, paired.ID, 5)
+			if err != nil {
+				t.Fatalf("PollPending: %v", err)
+			}
+			if len(views) != 1 {
+				t.Fatalf("PollPending len = %d, want 1", len(views))
+			}
+			v := views[0]
+			if v.KeyID != tc.key.ID || v.KeyLabel != tc.key.Label {
+				t.Fatalf("PendingView key = (%q, %q), want (%q, %q)", v.KeyID, v.KeyLabel, tc.key.ID, tc.key.Label)
+			}
+			if v.Summary.Kind != inspect.KindSSHUserAuth {
+				t.Fatalf("Summary.Kind = %q, want %q", v.Summary.Kind, inspect.KindSSHUserAuth)
+			}
+			if v.Summary.Title != "SSH login as "+tc.user {
+				t.Fatalf("Summary.Title = %q, want %q", v.Summary.Title, "SSH login as "+tc.user)
+			}
+			if v.Summary.HighRisk {
+				t.Fatalf("Summary.HighRisk = true, warnings = %v", v.Summary.Warnings)
+			}
+			if v.Summary.PayloadBytes != len(toSign) {
+				t.Fatalf("Summary.PayloadBytes = %d, want %d", v.Summary.PayloadBytes, len(toSign))
+			}
+
+			if err := eng.Approve(ctx, paired.ID, v.Challenge.RequestID); err != nil {
+				t.Fatalf("Approve: %v", err)
+			}
+
+			res := <-resCh
+			if res.err != nil {
+				t.Fatalf("sshAgent.Sign: %v", res.err)
+			}
+			if err := crypto.VerifySignature(tc.key.PublicKeyBlob, toSign, res.sig); err != nil {
+				t.Fatalf("VerifySignature: %v", err)
+			}
+		})
+	}
+
+	// 4. Trigger SIGN_REQUEST and reject it.
+	t.Run("reject", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prevOut := log.Writer()
+		log.SetOutput(&logBuf)
+		defer log.SetOutput(prevOut)
+
+		toSign := buildSSHUserAuthPayload(t, "mallory", p384Key.PublicKeyBlob, p384Key.Algorithm)
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := sshClient.Sign(rawPublicKey{format: p384Key.Algorithm, blob: p384Key.PublicKeyBlob}, toSign)
+			errCh <- err
+		}()
+
+		views, err := eng.PollPending(ctx, paired.ID, 5)
+		if err != nil {
+			t.Fatalf("PollPending: %v", err)
+		}
+		if len(views) != 1 {
+			t.Fatalf("PollPending len = %d, want 1", len(views))
+		}
+		if err := eng.Reject(ctx, paired.ID, views[0].Challenge.RequestID, "unexpected login"); err != nil {
+			t.Fatalf("Reject: %v", err)
+		}
+
+		signErr := <-errCh
+		if signErr == nil {
+			t.Fatal("expected sshAgent.Sign error after rejection, got nil")
+		}
+		if !strings.Contains(logBuf.String(), "unexpected login") {
+			t.Fatalf("expected agent rejection log containing reason, got %q", logBuf.String())
+		}
+	})
+
+	// 5. Generate 3rd key and sync keys to Mac.
+	p521Key, err := eng.GenerateKey(crypto.AlgoP521, "Backup P-521")
+	if err != nil {
+		t.Fatalf("GenerateKey(P521): %v", err)
+	}
+	if err := eng.SyncKeys(ctx, paired.ID, "apns-tok-2"); err != nil {
+		t.Fatalf("SyncKeys: %v", err)
+	}
+	macKeys, err = mac.control.ListKeys()
+	if err != nil {
+		t.Fatalf("control.ListKeys after sync: %v", err)
+	}
+	if len(macKeys) != 3 {
+		t.Fatalf("Mac cached keys after sync = %d, want 3", len(macKeys))
+	}
+	foundP521 := false
+	for _, k := range macKeys {
+		if k.Fingerprint == p521Key.Fingerprint {
+			foundP521 = true
+		}
+	}
+	if !foundP521 {
+		t.Fatalf("Mac missing synced P-521 key %s", p521Key.Fingerprint)
+	}
+
+	// 6. Delete key removes it from phone vault & state, and SyncKeys propagates removal.
+	if err := eng.DeleteKey(p521Key.ID); err != nil {
+		t.Fatalf("DeleteKey: %v", err)
+	}
+	if err := eng.SyncKeys(ctx, paired.ID, "apns-tok-2"); err != nil {
+		t.Fatalf("SyncKeys after delete: %v", err)
+	}
+	macKeys, err = mac.control.ListKeys()
+	if err != nil {
+		t.Fatalf("control.ListKeys after delete sync: %v", err)
+	}
+	if len(macKeys) != 2 {
+		t.Fatalf("Mac cached keys after delete sync = %d, want 2", len(macKeys))
+	}
+
+	// 7. Re-opening Engine preserves device ID, keys, and paired Macs.
+	vault2, err := signer.NewFileKeyVault(filepath.Join(phoneDir, "keys"))
+	if err != nil {
+		t.Fatalf("reopen NewFileKeyVault: %v", err)
+	}
+	eng2, err := signer.NewEngine(phoneDir, vault2, func(k key.NodePrivate) (transport.Dialer, error) {
+		return mac.net.Dialer(k), nil
+	})
+	if err != nil {
+		t.Fatalf("reopen NewEngine: %v", err)
+	}
+	if eng2.DeviceID() != eng.DeviceID() {
+		t.Fatalf("DeviceID changed across reload: %q != %q", eng2.DeviceID(), eng.DeviceID())
+	}
+	reloadedKeys, err := eng2.ListKeys()
+	if err != nil || len(reloadedKeys) != 2 {
+		t.Fatalf("reloaded ListKeys = %d, %v; want 2", len(reloadedKeys), err)
+	}
+	reloadedMacs, err := eng2.ListMacs()
+	if err != nil || len(reloadedMacs) != 1 {
+		t.Fatalf("reloaded ListMacs = %d, %v; want 1", len(reloadedMacs), err)
+	}
+
+	// 8. Unpair Mac.
+	if err := eng2.UnpairMac(paired.ID); err != nil {
+		t.Fatalf("UnpairMac: %v", err)
+	}
+	macs, err = eng2.ListMacs()
+	if err != nil {
+		t.Fatalf("ListMacs after unpair: %v", err)
+	}
+	if len(macs) != 0 {
+		t.Fatalf("ListMacs after unpair = %+v, want empty", macs)
+	}
+	if _, err := eng2.PollPending(ctx, paired.ID, 0); !errors.Is(err, signer.ErrMacNotFound) {
+		t.Fatalf("PollPending after unpair err = %v, want ErrMacNotFound", err)
+	}
+}
+
+func TestMobileKeyMetadataAndApproveWithKeyBytes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	mac := startTestMac(t)
+	phoneDir := filepath.Join(t.TempDir(), "phone")
+
+	// nil vault simulates iOS mobile/ keeping private keys solely in Keychain.
+	eng, err := signer.NewEngine(phoneDir, nil, func(k key.NodePrivate) (transport.Dialer, error) {
+		return mac.net.Dialer(k), nil
+	})
+	if err != nil {
+		t.Fatalf("NewEngine with nil vault: %v", err)
+	}
+
+	kp, err := crypto.GenerateKey(crypto.AlgoP384)
+	if err != nil {
+		t.Fatalf("crypto.GenerateKey: %v", err)
+	}
+	wrongKP, err := crypto.GenerateKey(crypto.AlgoP384)
+	if err != nil {
+		t.Fatalf("crypto.GenerateKey wrong: %v", err)
+	}
+
+	meta := protocol.PublicKeyInfo{
+		ID:            "ios-key-1",
+		Label:         "Keychain P-384",
+		Algorithm:     kp.Algorithm,
+		PublicKeyBlob: kp.PublicBlob,
+		Fingerprint:   kp.Fingerprint,
+	}
+	if err := eng.RegisterKeyMetadata(meta); err != nil {
+		t.Fatalf("RegisterKeyMetadata: %v", err)
+	}
+	// Duplicate ID must fail.
+	if err := eng.RegisterKeyMetadata(meta); !errors.Is(err, signer.ErrDuplicateKeyID) {
+		t.Fatalf("duplicate RegisterKeyMetadata err = %v, want ErrDuplicateKeyID", err)
+	}
+
+	// Ensure GenerateKey / DeleteKey / Approve fail cleanly when vault is nil.
+	if _, err := eng.GenerateKey(crypto.AlgoP384, "x"); err == nil {
+		t.Fatal("expected error from GenerateKey with nil vault")
+	}
+
+	paired := pairPhone(t, ctx, mac, eng, "iOS Device", "")
+	sshClient, closeClient := mac.dialSSHAgent(t)
+	defer closeClient()
+
+	toSign := buildSSHUserAuthPayload(t, "bob", kp.PublicBlob, kp.Algorithm)
+	type signRes struct {
+		sig *ssh.Signature
+		err error
+	}
+	resCh := make(chan signRes, 1)
+	go func() {
+		sig, err := sshClient.Sign(rawPublicKey{format: kp.Algorithm, blob: kp.PublicBlob}, toSign)
+		resCh <- signRes{sig: sig, err: err}
+	}()
+
+	views, err := eng.PollPending(ctx, paired.ID, 5)
+	if err != nil {
+		t.Fatalf("PollPending: %v", err)
+	}
+	if len(views) != 1 {
+		t.Fatalf("PollPending len = %d, want 1", len(views))
+	}
+	reqID := views[0].Challenge.RequestID
+
+	// Wrong private key must be rejected before signing.
+	err = eng.ApproveWithKeyBytes(ctx, paired.ID, reqID, "wrong", wrongKP.PrivateEnvelope)
+	if !errors.Is(err, signer.ErrKeyMismatch) {
+		t.Fatalf("ApproveWithKeyBytes wrong key err = %v, want ErrKeyMismatch", err)
+	}
+
+	// Matching private key succeeds and does not mutate caller's slice.
+	envCopy := bytes.Clone(kp.PrivateEnvelope)
+	if err := eng.ApproveWithKeyBytes(ctx, paired.ID, reqID, meta.ID, envCopy); err != nil {
+		t.Fatalf("ApproveWithKeyBytes: %v", err)
+	}
+	if !bytes.Equal(envCopy, kp.PrivateEnvelope) {
+		t.Fatal("ApproveWithKeyBytes mutated caller envelope slice")
+	}
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("sshAgent.Sign: %v", res.err)
+	}
+	if err := crypto.VerifySignature(kp.PublicBlob, toSign, res.sig); err != nil {
+		t.Fatalf("VerifySignature: %v", err)
+	}
+
+	if err := eng.DeleteKeyMetadata(meta.ID); err != nil {
+		t.Fatalf("DeleteKeyMetadata: %v", err)
+	}
+	keys, err := eng.ListKeys()
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("ListKeys after DeleteKeyMetadata = %v, %v; want empty", keys, err)
+	}
+	if err := eng.DeleteKeyMetadata(meta.ID); !errors.Is(err, signer.ErrKeyNotFound) {
+		t.Fatalf("DeleteKeyMetadata missing err = %v, want ErrKeyNotFound", err)
+	}
+}
+
+func TestFileKeyVaultValidationAndPermissions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "vault")
+	v, err := signer.NewFileKeyVault(dir)
+	if err != nil {
+		t.Fatalf("NewFileKeyVault: %v", err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("stat vault dir: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("vault dir perm = %04o, want 0700", perm)
+	}
+
+	// Invalid keyIDs must be rejected (path traversal, separators, dots, spaces, empty).
+	for _, bad := range []string{"", "../evil", "a/b", `a\b`, "a.b", "has space", "key$1", ".."} {
+		if err := v.StoreKey(bad, []byte("secret")); err == nil {
+			t.Errorf("StoreKey(%q) succeeded, want error", bad)
+		}
+		if _, err := v.LoadKey(bad); err == nil {
+			t.Errorf("LoadKey(%q) succeeded, want error", bad)
+		}
+		if err := v.DeleteKey(bad); err == nil {
+			t.Errorf("DeleteKey(%q) succeeded, want error", bad)
+		}
+	}
+
+	// Valid round-trip with 0600 file permissions.
+	secret := []byte("top-secret-envelope")
+	if err := v.StoreKey("k_abc-123", secret); err != nil {
+		t.Fatalf("StoreKey: %v", err)
+	}
+	keyPath := filepath.Join(dir, "k_abc-123.key")
+	finfo, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatalf("stat key file: %v", err)
+	}
+	if perm := finfo.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("key file perm = %04o, want 0600", perm)
+	}
+	got, err := v.LoadKey("k_abc-123")
+	if err != nil {
+		t.Fatalf("LoadKey: %v", err)
+	}
+	if !bytes.Equal(got, secret) {
+		t.Fatalf("LoadKey = %q, want %q", got, secret)
+	}
+
+	// Loose file permissions must be rejected.
+	if err := os.Chmod(keyPath, 0o644); err != nil {
+		t.Fatalf("chmod 0644: %v", err)
+	}
+	if _, err := v.LoadKey("k_abc-123"); !errors.Is(err, signer.ErrInsecurePermissions) {
+		t.Fatalf("LoadKey with 0644 err = %v, want ErrInsecurePermissions", err)
+	}
+	if err := os.Chmod(keyPath, 0o600); err != nil {
+		t.Fatalf("restore chmod 0600: %v", err)
+	}
+
+	if err := v.DeleteKey("k_abc-123"); err != nil {
+		t.Fatalf("DeleteKey: %v", err)
+	}
+	if _, err := v.LoadKey("k_abc-123"); !errors.Is(err, signer.ErrKeyNotFound) {
+		t.Fatalf("LoadKey after delete err = %v, want ErrKeyNotFound", err)
+	}
+
+	// Loose vault directory permissions must be rejected.
+	looseDir := filepath.Join(t.TempDir(), "loose")
+	if err := os.MkdirAll(looseDir, 0o755); err != nil {
+		t.Fatalf("mkdir loose: %v", err)
+	}
+	if err := os.Chmod(looseDir, 0o755); err != nil {
+		t.Fatalf("chmod loose: %v", err)
+	}
+	if _, err := signer.NewFileKeyVault(looseDir); !errors.Is(err, signer.ErrInsecurePermissions) {
+		t.Fatalf("NewFileKeyVault loose dir err = %v, want ErrInsecurePermissions", err)
+	}
+}
+
+func TestEngineRejectsInsecureStatePermissions(t *testing.T) {
+	mem := transport.NewMemNetwork()
+	phoneDir := filepath.Join(t.TempDir(), "phone")
+	vault, err := signer.NewFileKeyVault(filepath.Join(phoneDir, "keys"))
+	if err != nil {
+		t.Fatalf("NewFileKeyVault: %v", err)
+	}
+	if _, err := signer.NewEngine(phoneDir, vault, func(k key.NodePrivate) (transport.Dialer, error) {
+		return mem.Dialer(k), nil
+	}); err != nil {
+		t.Fatalf("initial NewEngine: %v", err)
+	}
+
+	// Loose state.json must be rejected.
+	statePath := filepath.Join(phoneDir, "state.json")
+	if err := os.Chmod(statePath, 0o644); err != nil {
+		t.Fatalf("chmod state.json: %v", err)
+	}
+	if _, err := signer.NewEngine(phoneDir, vault, func(k key.NodePrivate) (transport.Dialer, error) {
+		return mem.Dialer(k), nil
+	}); err == nil || !strings.Contains(err.Error(), "insecure permissions") {
+		t.Fatalf("NewEngine with 0644 state.json err = %v, want insecure permissions", err)
+	}
+	if err := os.Chmod(statePath, 0o600); err != nil {
+		t.Fatalf("restore state.json: %v", err)
+	}
+
+	// Loose client-key.json must be rejected.
+	clientKeyPath := filepath.Join(phoneDir, "client-key.json")
+	if err := os.Chmod(clientKeyPath, 0o644); err != nil {
+		t.Fatalf("chmod client-key.json: %v", err)
+	}
+	if _, err := signer.NewEngine(phoneDir, vault, func(k key.NodePrivate) (transport.Dialer, error) {
+		return mem.Dialer(k), nil
+	}); err == nil {
+		t.Fatal("NewEngine with 0644 client-key.json succeeded, want error")
+	}
+}
+
+func TestEngineConcurrentAccess(t *testing.T) {
+	mem := transport.NewMemNetwork()
+	eng, _ := newTestEngine(t, mem)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := eng.GenerateKey(crypto.AlgoP384, "concurrent"); err != nil {
+				t.Errorf("GenerateKey: %v", err)
+			}
+			if _, err := eng.ListKeys(); err != nil {
+				t.Errorf("ListKeys: %v", err)
+			}
+			if _, err := eng.ListMacs(); err != nil {
+				t.Errorf("ListMacs: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	keys, err := eng.ListKeys()
+	if err != nil {
+		t.Fatalf("ListKeys: %v", err)
+	}
+	if len(keys) != 6 {
+		t.Fatalf("ListKeys len = %d, want 6", len(keys))
+	}
+}

@@ -1,0 +1,144 @@
+package signer
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+
+	"pocketsigner.org/internal/protocol"
+)
+
+const (
+	clientKeyFileName = "client-key.json"
+	stateFileName     = "state.json"
+)
+
+// PairedMac describes a Mac agent paired with this phone signer.
+type PairedMac struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	SigningAddr string    `json:"signing_addr"`
+	PairedAt    time.Time `json:"paired_at"`
+}
+
+type phoneState struct {
+	DeviceID string                   `json:"device_id"`
+	Keys     []protocol.PublicKeyInfo `json:"keys"`
+	Macs     []PairedMac              `json:"macs"`
+}
+
+func ensurePrivateDir(dir string) error {
+	if dir == "" {
+		return errors.New("signer: directory path must not be empty")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("signer: create %s: %w", dir, err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("signer: stat %s: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("signer: %s is not a directory", dir)
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		return fmt.Errorf("%w: %04o on %s (want 0700)", ErrInsecurePermissions, perm, dir)
+	}
+	return nil
+}
+
+func checkExistingFilePerm(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("signer: stat %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("signer: %s is not a regular file", path)
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		return fmt.Errorf("%w: %04o on %s (want 0600)", ErrInsecurePermissions, perm, path)
+	}
+	return nil
+}
+
+func loadState(path string) (phoneState, bool, error) {
+	if err := checkExistingFilePerm(path); err != nil {
+		return phoneState{}, false, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return phoneState{}, false, nil
+		}
+		return phoneState{}, false, fmt.Errorf("signer: read %s: %w", path, err)
+	}
+	var st phoneState
+	if err := json.Unmarshal(data, &st); err != nil {
+		return phoneState{}, false, fmt.Errorf("signer: parse %s: %w", path, err)
+	}
+	if st.Keys == nil {
+		st.Keys = []protocol.PublicKeyInfo{}
+	}
+	if st.Macs == nil {
+		st.Macs = []PairedMac{}
+	}
+	return st, true, nil
+}
+
+func saveState(path string, st phoneState) error {
+	if st.Keys == nil {
+		st.Keys = []protocol.PublicKeyInfo{}
+	}
+	if st.Macs == nil {
+		st.Macs = []PairedMac{}
+	}
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return fmt.Errorf("signer: marshal state: %w", err)
+	}
+	data = append(data, '\n')
+	return atomicWriteFile(path, data)
+}
+
+func atomicWriteFile(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return fmt.Errorf("signer: create temp file for %s: %w", path, err)
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("signer: chmod temp file for %s: %w", path, err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("signer: write temp file for %s: %w", path, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("signer: sync temp file for %s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("signer: close temp file for %s: %w", path, err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("signer: rename temp file to %s: %w", path, err)
+	}
+	cleanup = false
+	return nil
+}
