@@ -30,6 +30,7 @@ char* ps_generate_key(const char* algo, const char* label, char** err_out);
 char* ps_register_raw_public_key(const char* req_json, char** err_out);
 int   ps_register_key_metadata(const char* key_info_json, char** err_out);
 int   ps_delete_key_metadata(const char* key_id, char** err_out);
+char* ps_rename_key(const char* key_id, const char* new_label, char** err_out);
 char* ps_list_keys(char** err_out);
 
 /* Macs & Pairing */

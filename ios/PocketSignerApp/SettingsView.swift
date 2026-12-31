@@ -29,6 +29,28 @@ struct SettingsView: View {
                     .padding(.vertical, 2)
                 }
 
+                Section {
+                    Picker("Retention", selection: Binding(
+                        get: { appState.historyRetention },
+                        set: { appState.setHistoryRetention($0) }
+                    )) {
+                        ForEach(HistoryRetention.allCases) { retention in
+                            Text(retention.displayName).tag(retention)
+                        }
+                    }
+
+                    LabeledContent("Stored Entries", value: "\(appState.history.count)")
+
+                    Button("Clear History Now", role: .destructive) {
+                        appState.clearHistory()
+                    }
+                    .disabled(appState.history.isEmpty)
+                } header: {
+                    Text("History")
+                } footer: {
+                    Text("Stores summary metadata only (never raw payloads or keys), stays device-only (excluded from backups), and auto-expires.")
+                }
+
                 Section("APNs Push Status") {
                     Text(appState.apnsStatusMessage)
                         .font(.caption)

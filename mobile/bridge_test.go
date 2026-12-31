@@ -177,6 +177,9 @@ func TestUninitializedBridgeErrorsAndPureInspect(t *testing.T) {
 	if err := DeleteKeyMetadata("k-1"); !errors.Is(err, ErrNotInitialized) {
 		t.Fatalf("DeleteKeyMetadata before Init err = %v, want ErrNotInitialized", err)
 	}
+	if _, err := RenameKey("k-1", "New"); !errors.Is(err, ErrNotInitialized) {
+		t.Fatalf("RenameKey before Init err = %v, want ErrNotInitialized", err)
+	}
 	if _, err := Pair("pocketsigner://pair?v=1", "iPhone", ""); !errors.Is(err, ErrNotInitialized) {
 		t.Fatalf("Pair before Init err = %v, want ErrNotInitialized", err)
 	}
@@ -744,7 +747,28 @@ func TestMobileBridgeEndToEnd(t *testing.T) {
 		}
 	})
 
-	// 9. SyncKeys propagates key additions/deletions to Mac.
+	// 9. RenameKey updates label and SyncKeys propagates rename + deletion to Mac.
+	renamedJSON, err := RenameKey(p384Info.ID, "  Renamed P-384  ")
+	if err != nil {
+		t.Fatalf("RenameKey(p384): %v", err)
+	}
+	var renamedP384 protocol.PublicKeyInfo
+	if err := json.Unmarshal(renamedJSON, &renamedP384); err != nil {
+		t.Fatalf("unmarshal renamedP384: %v", err)
+	}
+	if renamedP384.ID != p384Info.ID || renamedP384.Label != "Renamed P-384" || renamedP384.Fingerprint != p384Info.Fingerprint {
+		t.Fatalf("unexpected renamedP384: %+v", renamedP384)
+	}
+	if _, err := RenameKey(p384Info.ID, "bad\nlabel"); err == nil {
+		t.Fatal("RenameKey(newline) succeeded, want error")
+	}
+	if _, err := RenameKey(p384Info.ID, "   "); err == nil {
+		t.Fatal("RenameKey(blank) succeeded, want error")
+	}
+	if _, err := RenameKey("k-missing", "Nope"); !errors.Is(err, signer.ErrKeyNotFound) {
+		t.Fatalf("RenameKey(missing) err = %v, want ErrKeyNotFound", err)
+	}
+
 	if err := DeleteKeyMetadata(p521Info.ID); err != nil {
 		t.Fatalf("DeleteKeyMetadata(p521): %v", err)
 	}
@@ -757,6 +781,15 @@ func TestMobileBridgeEndToEnd(t *testing.T) {
 	}
 	if len(macKeys) != 3 {
 		t.Fatalf("Mac cached keys after SyncKeys = %d, want 3", len(macKeys))
+	}
+	foundRenamed := false
+	for _, mk := range macKeys {
+		if mk.ID == p384Info.ID && mk.Label == "Renamed P-384" {
+			foundRenamed = true
+		}
+	}
+	if !foundRenamed {
+		t.Fatalf("Mac cached keys missing renamed P-384 label: %+v", macKeys)
 	}
 
 	// 10. UnpairMac removes Mac and clears pending state.

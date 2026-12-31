@@ -8,51 +8,64 @@ struct ApproveView: View {
         NavigationStack {
             Group {
                 if appState.macs.isEmpty {
-                    ContentUnavailableView(
-                        "No Paired Macs",
-                        systemImage: "desktopcomputer.trianglebadge.exclamationmark",
-                        description: Text("Pair with your Mac in the Macs tab to receive SSH and certificate signing requests.")
-                    )
-                } else if appState.pendingRequests.isEmpty {
-                    ScrollView {
-                        VStack(spacing: 16) {
-                            macPickerBar
-                            ContentUnavailableView(
-                                "No Pending Requests",
-                                systemImage: "checkmark.shield",
-                                description: Text("Pull down or tap Poll to check \(appState.selectedMac?.name ?? "your Mac") for pending signing challenges.")
-                            )
-                            Button {
-                                Task { await appState.refreshPending(waitSeconds: 15) }
-                            } label: {
-                                Label("Wait for Request (15s)", systemImage: "antenna.radiowaves.left.and.right")
+                    if appState.history.isEmpty {
+                        ContentUnavailableView(
+                            "No Paired Macs",
+                            systemImage: "desktopcomputer.trianglebadge.exclamationmark",
+                            description: Text("Pair with your Mac in the Macs tab to receive SSH and certificate signing requests.")
+                        )
+                    } else {
+                        ScrollView {
+                            VStack(spacing: 16) {
+                                ContentUnavailableView(
+                                    "No Paired Macs",
+                                    systemImage: "desktopcomputer.trianglebadge.exclamationmark",
+                                    description: Text("Pair with your Mac in the Macs tab to receive SSH and certificate signing requests.")
+                                )
+                                Divider()
+                                recentActivitySection
                             }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(appState.isBusy)
+                            .padding()
                         }
-                        .padding()
-                    }
-                    .refreshable {
-                        await appState.refreshPending(waitSeconds: 0)
                     }
                 } else {
                     ScrollView {
                         VStack(spacing: 16) {
                             macPickerBar
-                            ForEach(orderedPending) { pending in
-                                ApprovalCard(
-                                    pending: pending,
-                                    isHighlighted: pending.challenge.requestID == appState.highlightedRequestID,
-                                    storageBackend: storageBackend(for: pending),
-                                    isBusy: appState.isBusy,
-                                    onApprove: {
-                                        Task { await appState.approve(pending: pending) }
-                                    },
-                                    onReject: {
-                                        Task { await appState.reject(pending: pending) }
-                                    }
+                            if appState.pendingRequests.isEmpty {
+                                ContentUnavailableView(
+                                    "No Pending Requests",
+                                    systemImage: "checkmark.shield",
+                                    description: Text("Pull down or tap Poll to check \(appState.selectedMac?.name ?? "your Mac") for pending signing challenges.")
                                 )
+                                Button {
+                                    Task { await appState.refreshPending(waitSeconds: 15) }
+                                } label: {
+                                    Label("Wait for Request (15s)", systemImage: "antenna.radiowaves.left.and.right")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(appState.isBusy)
+                            } else {
+                                ForEach(orderedPending) { pending in
+                                    ApprovalCard(
+                                        pending: pending,
+                                        isHighlighted: pending.challenge.requestID == appState.highlightedRequestID,
+                                        storageBackend: storageBackend(for: pending),
+                                        isBusy: appState.isBusy,
+                                        onApprove: {
+                                            Task { await appState.approve(pending: pending) }
+                                        },
+                                        onReject: {
+                                            Task { await appState.reject(pending: pending) }
+                                        }
+                                    )
+                                }
                             }
+
+                            Divider()
+                                .padding(.top, 4)
+
+                            recentActivitySection
                         }
                         .padding()
                     }
@@ -132,6 +145,132 @@ struct ApproveView: View {
             return backend
         }
         return .keychainDeviceOnly
+    }
+
+    private var recentActivitySection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Recent Activity")
+                    .font(.headline)
+                Spacer()
+                if !appState.history.isEmpty {
+                    Button("Clear", role: .destructive) {
+                        appState.clearHistory()
+                    }
+                    .font(.subheadline)
+                }
+            }
+
+            if appState.history.isEmpty {
+                Text(
+                    appState.historyRetention == .off
+                        ? "Approval history is turned off in Settings."
+                        : "No recent activity in the last \(appState.historyRetention.displayName.lowercased())."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                LazyVStack(spacing: 10) {
+                    ForEach(appState.history) { entry in
+                        HistoryRowCard(entry: entry)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct HistoryRowCard: View {
+    let entry: ApprovalHistoryEntry
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                decisionBadge
+                if entry.highRisk {
+                    Label("High Risk", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .foregroundStyle(.white)
+                        .background(Capsule().fill(Color.red))
+                }
+                Spacer()
+                Text(entry.timestamp, format: .relative(presentation: .named))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(entry.title)
+                .font(.subheadline.weight(.semibold))
+
+            if let subtitle = entry.subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let certValidBefore = entry.certValidBefore {
+                certStatusView(validBefore: certValidBefore)
+            }
+
+            HStack(spacing: 10) {
+                Label(entry.macName, systemImage: "desktopcomputer")
+                    .lineLimit(1)
+                Label(entry.keyLabel, systemImage: "key")
+                    .lineLimit(1)
+                Spacer()
+                Text(entry.shortPayloadSHA256)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.tertiary)
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color(.secondarySystemBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(entry.highRisk ? Color.red.opacity(0.35) : Color.secondary.opacity(0.15), lineWidth: 1)
+        )
+    }
+
+    private var decisionBadge: some View {
+        let isApproved = entry.decision == .approved
+        return Label(
+            isApproved ? "Approved" : "Rejected",
+            systemImage: isApproved ? "checkmark.circle.fill" : "xmark.circle.fill"
+        )
+        .font(.caption2.weight(.semibold))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .foregroundStyle(isApproved ? Color.green : Color.red)
+        .background(
+            Capsule()
+                .fill(isApproved ? Color.green.opacity(0.14) : Color.red.opacity(0.14))
+        )
+    }
+
+    @ViewBuilder
+    private func certStatusView(validBefore: Date) -> some View {
+        let now = Date()
+        if validBefore > now {
+            let formatted = validBefore.timeIntervalSince(now) > 86_400
+                ? validBefore.formatted(date: .abbreviated, time: .shortened)
+                : validBefore.formatted(date: .omitted, time: .shortened)
+            Label("Cert valid until \(formatted)", systemImage: "checkmark.seal.fill")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.green)
+        } else {
+            Label("Cert expired", systemImage: "clock.badge.xmark")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+        }
     }
 }
 

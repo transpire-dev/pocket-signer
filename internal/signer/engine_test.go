@@ -1108,3 +1108,84 @@ func TestApproveWithKeyBytesRejectsSpoofedAlgorithmAndKeyIDMismatch(t *testing.T
 	default:
 	}
 }
+
+func TestRenameKeyValidationPersistenceRollbackAndSync(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	mac := startTestMac(t)
+	eng, phoneDir := newTestEngine(t, mac.net)
+
+	k, err := eng.GenerateKey(crypto.AlgoP384, "Initial Label")
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	paired := pairPhone(t, ctx, mac, eng, "Gavin iPhone", "")
+
+	// Reject empty / whitespace-only labels.
+	for _, badLabel := range []string{"", "   ", "\t  ", "line1\nline2", "line1\rline2", "line1\r\nline2", "trailing\n", "\rleading"} {
+		if _, err := eng.RenameKey(k.ID, badLabel); err == nil {
+			t.Errorf("RenameKey(%q, %q) succeeded, want error", k.ID, badLabel)
+		}
+	}
+
+	// Reject missing or invalid key IDs.
+	if _, err := eng.RenameKey("k-does-not-exist", "Valid Name"); !errors.Is(err, signer.ErrKeyNotFound) {
+		t.Fatalf("RenameKey(missing) err = %v, want ErrKeyNotFound", err)
+	}
+	if _, err := eng.RenameKey("../evil", "Valid Name"); err == nil {
+		t.Fatal("RenameKey(invalid id) succeeded, want error")
+	}
+
+	// Trims surrounding whitespace and returns updated PublicKeyInfo preserving blob & fingerprint.
+	updated, err := eng.RenameKey(k.ID, "  Work Prod P-384  ")
+	if err != nil {
+		t.Fatalf("RenameKey: %v", err)
+	}
+	if updated.ID != k.ID || updated.Label != "Work Prod P-384" || updated.Algorithm != k.Algorithm || updated.Fingerprint != k.Fingerprint || !bytes.Equal(updated.PublicKeyBlob, k.PublicKeyBlob) {
+		t.Fatalf("unexpected renamed key: got %+v, want label %q with same identity", updated, "Work Prod P-384")
+	}
+
+	// Persists across engine reload.
+	vault2, err := signer.NewFileKeyVault(filepath.Join(phoneDir, "keys"))
+	if err != nil {
+		t.Fatalf("reopen vault: %v", err)
+	}
+	eng2, err := signer.NewEngine(phoneDir, vault2, func(nk key.NodePrivate) (transport.Dialer, error) {
+		return mac.net.Dialer(nk), nil
+	})
+	if err != nil {
+		t.Fatalf("reopen engine: %v", err)
+	}
+	reloadedKeys, err := eng2.ListKeys()
+	if err != nil || len(reloadedKeys) != 1 || reloadedKeys[0].Label != "Work Prod P-384" {
+		t.Fatalf("reloaded ListKeys = %+v, %v; want Work Prod P-384", reloadedKeys, err)
+	}
+
+	// SyncKeys propagates renamed label to paired Mac.
+	if err := eng2.SyncKeys(ctx, paired.ID, ""); err != nil {
+		t.Fatalf("SyncKeys: %v", err)
+	}
+	macKeys, err := mac.control.ListKeys()
+	if err != nil || len(macKeys) != 1 || macKeys[0].Label != "Work Prod P-384" {
+		t.Fatalf("Mac cached keys after rename sync = %+v, %v; want Work Prod P-384", macKeys, err)
+	}
+
+	// Roll back in-memory state if saveState fails (read-only state directory prevents temp file creation).
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(phoneDir, 0o500); err != nil {
+			t.Fatalf("chmod phoneDir 0500: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(phoneDir, 0o700) })
+
+		if _, err := eng2.RenameKey(k.ID, "Should Roll Back"); err == nil {
+			t.Fatal("RenameKey with read-only stateDir succeeded, want error")
+		}
+		_ = os.Chmod(phoneDir, 0o700)
+
+		afterFail, err := eng2.ListKeys()
+		if err != nil || len(afterFail) != 1 || afterFail[0].Label != "Work Prod P-384" {
+			t.Fatalf("ListKeys after failed save = %+v, %v; want rolled-back Work Prod P-384", afterFail, err)
+		}
+	}
+}

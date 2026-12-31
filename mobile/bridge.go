@@ -220,6 +220,19 @@ func DeleteKeyMetadata(keyID string) error {
 	return eng.DeleteKeyMetadata(keyID)
 }
 
+// RenameKey updates the label for keyID and returns the updated protocol.PublicKeyInfo JSON.
+func RenameKey(keyID, newLabel string) ([]byte, error) {
+	eng, err := getEngine()
+	if err != nil {
+		return nil, err
+	}
+	updated, err := eng.RenameKey(keyID, newLabel)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(updated)
+}
+
 // ListKeys returns all registered public key metadata entries as a JSON array.
 func ListKeys() ([]byte, error) {
 	eng, err := getEngine()

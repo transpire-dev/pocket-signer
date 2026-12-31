@@ -204,6 +204,7 @@ build_slice() {
         _ps_register_raw_public_key \
         _ps_register_key_metadata \
         _ps_delete_key_metadata \
+        _ps_rename_key \
         _ps_list_keys \
         _ps_pair \
         _ps_list_macs \

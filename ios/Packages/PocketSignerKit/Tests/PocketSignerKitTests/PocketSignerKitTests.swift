@@ -709,6 +709,376 @@ final class PocketSignerKitTests: XCTestCase {
         XCTAssertEqual(decoded, req)
     }
 
+    // MARK: - Approval History Store & Retention Tests
+
+    func testInMemoryHistoryStoreRingBufferCapAndTimeExpiry() throws {
+        let store = InMemoryHistoryStore()
+        XCTAssertEqual(store.loadRetention(), .days7)
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // Record 55 entries spaced 1 minute apart; cap must remain 50 newest-first.
+        var latest: [ApprovalHistoryEntry] = []
+        for i in 0..<55 {
+            let ts = base.addingTimeInterval(TimeInterval(i * 60))
+            let entry = ApprovalHistoryEntry(
+                id: "req-\(i)",
+                timestamp: ts,
+                decision: i % 2 == 0 ? .approved : .rejected,
+                macName: "Studio",
+                keyLabel: "Work P-384",
+                keyFingerprint: "SHA256:fp1",
+                kind: "ssh_userauth",
+                title: "SSH login #\(i)",
+                subtitle: "ecdsa-sha2-nistp384",
+                payloadSHA256: "abcdef0123456789",
+                highRisk: false,
+                certValidBefore: nil
+            )
+            latest = try store.record(entry, now: ts, retention: .days7)
+        }
+        XCTAssertEqual(latest.count, 50)
+        XCTAssertEqual(latest.first?.id, "req-54")
+        XCTAssertEqual(latest.last?.id, "req-5")
+
+        // Advance clock past 24h for older entries (req-5 is at base + 5m, req-54 is at base + 54m).
+        let after24hPlus20m = base.addingTimeInterval(TimeInterval(HistoryRetention.hours24.rawValue) + 20 * 60)
+        let pruned24h = try store.loadEntries(now: after24hPlus20m, retention: .hours24)
+        XCTAssertEqual(pruned24h.first?.id, "req-54")
+        XCTAssertEqual(pruned24h.last?.id, "req-20")
+        XCTAssertEqual(pruned24h.count, 35)
+
+        // Advance clock past 7 days -> all entries expire.
+        let after8Days = base.addingTimeInterval(8 * 86400)
+        let prunedAll = try store.loadEntries(now: after8Days, retention: .days7)
+        XCTAssertTrue(prunedAll.isEmpty)
+    }
+
+    func testFileHistoryStorePermissionsBackupExclusionPruningAndOffClearsDisk() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ps-history-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = FileHistoryStore(directoryURL: dir)
+        XCTAssertEqual(store.loadRetention(), .days7)
+        store.saveRetention(.hours24)
+        XCTAssertEqual(FileHistoryStore(directoryURL: dir).loadRetention(), .hours24)
+
+        let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+        let rawPayloadSecret = "SUPER-SECRET-RAW-TO-SIGN-BYTES"
+        let entry1 = ApprovalHistoryEntry(
+            id: "req-old",
+            timestamp: t0,
+            decision: .approved,
+            macName: "Gavin MacBook",
+            keyLabel: "Primary P-384",
+            keyFingerprint: "SHA256:fp-primary",
+            kind: "ssh_userauth",
+            title: "SSH login as gavin",
+            subtitle: "ecdsa-sha2-nistp384",
+            payloadSHA256: "0123456789abcdef0123456789abcdef",
+            highRisk: false,
+            certValidBefore: nil
+        )
+        let entry2 = ApprovalHistoryEntry(
+            id: "req-new",
+            timestamp: t0.addingTimeInterval(3600),
+            decision: .rejected,
+            macName: "Gavin MacBook",
+            keyLabel: "Primary P-384",
+            keyFingerprint: "SHA256:fp-primary",
+            kind: "unknown_raw",
+            title: "Unknown signing payload",
+            subtitle: nil,
+            payloadSHA256: "fedcba9876543210fedcba9876543210",
+            highRisk: true,
+            certValidBefore: nil
+        )
+
+        _ = try store.record(entry1, now: t0, retention: .hours24)
+        let afterTwo = try store.record(entry2, now: t0.addingTimeInterval(3600), retention: .hours24)
+        XCTAssertEqual(afterTwo.map(\.id), ["req-new", "req-old"])
+
+        // Verify backup exclusion on directory, history file, and settings file.
+        let dirValues = try dir.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(dirValues.isExcludedFromBackup, true)
+        let fileValues = try store.fileURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(fileValues.isExcludedFromBackup, true)
+        let settingsValues = try store.settingsURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(settingsValues.isExcludedFromBackup, true)
+
+        // Verify POSIX 0600 permissions on history and settings files.
+        let historyAttrs = try FileManager.default.attributesOfItem(atPath: store.fileURL.path)
+        let historyPerm = (historyAttrs[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(historyPerm, 0o600)
+        let settingsAttrs = try FileManager.default.attributesOfItem(atPath: store.settingsURL.path)
+        let settingsPerm = (settingsAttrs[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(settingsPerm, 0o600)
+
+        // Verify file on disk stores ONLY summary metadata (never raw toSign or signatures).
+        let rawDisk = try String(contentsOf: store.fileURL, encoding: .utf8)
+        XCTAssertFalse(rawDisk.contains(rawPayloadSecret))
+        XCTAssertFalse(rawDisk.contains("to_sign"))
+        XCTAssertFalse(rawDisk.contains("signature"))
+        XCTAssertTrue(rawDisk.contains("SSH login as gavin"))
+
+        // Advance clock so entry1 expires (>24h old) while entry2 remains valid; verify disk file is rewritten.
+        let tPrune = t0.addingTimeInterval(TimeInterval(HistoryRetention.hours24.rawValue) + 60)
+        let remaining = try store.prune(now: tPrune, retention: .hours24)
+        XCTAssertEqual(remaining.map(\.id), ["req-new"])
+        let diskAfterPrune = try String(contentsOf: store.fileURL, encoding: .utf8)
+        XCTAssertFalse(diskAfterPrune.contains("req-old"), "Expired entry must be removed from disk file")
+        XCTAssertTrue(diskAfterPrune.contains("req-new"))
+
+        // Switching retention to .off must immediately remove the history file from disk.
+        let afterOff = try store.prune(now: tPrune, retention: .off)
+        XCTAssertTrue(afterOff.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL.path), "Retention .off must remove history file from disk")
+
+        // Recording while retention == .off must be a no-op and leave no file on disk.
+        let recordedWhileOff = try store.record(entry2, now: tPrune, retention: .off)
+        XCTAssertTrue(recordedWhileOff.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL.path))
+    }
+
+    func testCertValidBeforeExtractionForBothFieldFormats() {
+        let summaryValidBefore = PayloadSummary(
+            kind: "ssh_certificate",
+            title: "Sign allmyram day key certificate",
+            subtitle: "allmyram day key",
+            highRisk: false,
+            warnings: nil,
+            fields: [
+                PayloadField(label: "Valid after", value: "2026-12-31T08:00:00Z"),
+                PayloadField(label: "Valid before", value: "2026-12-31T20:00:00Z"),
+            ],
+            payloadSHA256: "aaaa",
+            payloadBytes: 200
+        )
+        let parsed1 = ApprovalHistoryEntry.extractCertValidBefore(from: summaryValidBefore)
+        XCTAssertNotNil(parsed1)
+        XCTAssertEqual(parsed1?.timeIntervalSince1970, ISO8601DateFormatter().date(from: "2026-12-31T20:00:00Z")?.timeIntervalSince1970)
+
+        let summaryValidRange = PayloadSummary(
+            kind: "ssh_certificate",
+            title: "Sign SSH user certificate",
+            subtitle: "daily",
+            highRisk: false,
+            warnings: nil,
+            fields: [
+                PayloadField(label: "Valid", value: "2026-12-31T08:00:00Z -> 2026-12-31T22:30:00Z"),
+            ],
+            payloadSHA256: "bbbb",
+            payloadBytes: 200
+        )
+        let parsed2 = ApprovalHistoryEntry.extractCertValidBefore(from: summaryValidRange)
+        XCTAssertNotNil(parsed2)
+        XCTAssertEqual(parsed2?.timeIntervalSince1970, ISO8601DateFormatter().date(from: "2026-12-31T22:30:00Z")?.timeIntervalSince1970)
+
+        let nonCert = PayloadSummary(
+            kind: "ssh_userauth",
+            title: "SSH login as gavin",
+            subtitle: nil,
+            highRisk: false,
+            warnings: nil,
+            fields: [PayloadField(label: "Valid before", value: "2026-12-31T20:00:00Z")],
+            payloadSHA256: "cccc",
+            payloadBytes: 100
+        )
+        XCTAssertNil(ApprovalHistoryEntry.extractCertValidBefore(from: nonCert))
+    }
+
+    @MainActor
+    func testAppStateRecordsHistoryPrunesOnClockAdvanceAndClearsOnRetentionOff() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ps-appstate-history-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let clock = MutableClock(Date(timeIntervalSince1970: 1_760_000_000))
+        let historyStore = FileHistoryStore(directoryURL: dir)
+        let bridge = InMemoryCoreBridge()
+        let vault = InMemoryKeyVault()
+        let backendStore = InMemoryKeyBackendStore()
+        let signer = SwiftNativeSigner(preferSecureEnclave: false)
+        let state = AppState(
+            core: bridge,
+            vault: vault,
+            backendStore: backendStore,
+            nativeSigner: signer,
+            historyStore: historyStore,
+            now: { clock.now }
+        )
+
+        await state.generateKey(algorithm: .p384, label: "Daily CA")
+        let key = try XCTUnwrap(state.keys.first)
+        await state.pair(
+            uriString: "pocketsigner://pair?v=1&addr=nodekey:mac1&token=\(validToken)&name=Studio",
+            deviceName: "iPhone"
+        )
+
+        let certSummary = PayloadSummary(
+            kind: "ssh_certificate",
+            title: "Sign allmyram day key certificate",
+            subtitle: "allmyram day key",
+            highRisk: false,
+            warnings: nil,
+            fields: [
+                PayloadField(label: "Valid after", value: "2026-12-31T08:00:00Z"),
+                PayloadField(label: "Valid before", value: "2026-12-31T20:00:00Z"),
+            ],
+            payloadSHA256: "0123456789abcdef",
+            payloadBytes: 180
+        )
+        let certChallenge = SignChallenge(
+            requestID: "req-cert-1",
+            keyFingerprint: key.fingerprint,
+            algorithm: key.algorithm,
+            flags: 0,
+            toSign: Data("raw-cert-bytes-never-saved".utf8),
+            createdAt: clock.now,
+            expiresAt: clock.now.addingTimeInterval(90),
+            clientHint: "pocket-signer cert mint"
+        )
+        let certPending = PendingView(
+            challenge: certChallenge,
+            summary: certSummary,
+            keyLabel: key.label,
+            keyID: key.id
+        )
+        let rejectPending = makePending(
+            reqID: "req-rej-1",
+            key: key,
+            kind: "unknown_raw",
+            title: "Unknown signing payload",
+            highRisk: true
+        )
+
+        await bridge.setPending([certPending, rejectPending])
+        await state.refreshPending(waitSeconds: 0)
+
+        await state.approve(pending: certPending)
+        XCTAssertNil(state.lastError)
+        XCTAssertEqual(state.history.count, 1)
+        XCTAssertEqual(state.history[0].id, "req-cert-1")
+        XCTAssertEqual(state.history[0].decision, .approved)
+        XCTAssertEqual(state.history[0].macName, "Studio")
+        XCTAssertEqual(state.history[0].keyLabel, "Daily CA")
+        XCTAssertNotNil(state.history[0].certValidBefore)
+
+        clock.advance(by: 120)
+        await state.reject(pending: rejectPending, reason: "Denied")
+        XCTAssertNil(state.lastError)
+        XCTAssertEqual(state.history.map(\.id), ["req-rej-1", "req-cert-1"])
+        XCTAssertEqual(state.history[0].decision, .rejected)
+        XCTAssertTrue(state.history[0].highRisk)
+
+        // Ensure raw toSign bytes were never written to history.json.
+        let diskRaw = try String(contentsOf: historyStore.fileURL, encoding: .utf8)
+        XCTAssertFalse(diskRaw.contains("raw-cert-bytes-never-saved"))
+
+        // Advance clock past 7 days -> refreshPending prunes expired history.
+        clock.advance(by: 8 * 86400)
+        await state.refreshPending(waitSeconds: 0)
+        XCTAssertTrue(state.history.isEmpty)
+
+        // Record a fresh entry, verify fresh AppState.bootstrap() loads it, then clearHistory() removes it from disk.
+        let freshPending = makePending(
+            reqID: "req-fresh",
+            key: key,
+            kind: "ssh_userauth",
+            title: "SSH login as gavin",
+            highRisk: false
+        )
+        await bridge.setPending([freshPending])
+        await state.refreshPending(waitSeconds: 0)
+        await state.approve(pending: freshPending)
+        XCTAssertEqual(state.history.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: historyStore.fileURL.path))
+
+        let reloadedState = AppState(
+            core: bridge,
+            vault: vault,
+            backendStore: backendStore,
+            nativeSigner: signer,
+            historyStore: historyStore,
+            now: { clock.now }
+        )
+        await reloadedState.bootstrap()
+        XCTAssertEqual(reloadedState.history.map(\.id), ["req-fresh"])
+
+        reloadedState.clearHistory()
+        XCTAssertTrue(reloadedState.history.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: historyStore.fileURL.path))
+
+        // Record again, then switch retention to .off -> clears memory & disk file.
+        let secondFresh = makePending(
+            reqID: "req-fresh-2",
+            key: key,
+            kind: "ssh_userauth",
+            title: "SSH login as gavin",
+            highRisk: false
+        )
+        await bridge.setPending([secondFresh])
+        await state.refreshPending(waitSeconds: 0)
+        await state.approve(pending: secondFresh)
+        XCTAssertEqual(state.history.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: historyStore.fileURL.path))
+
+        state.setHistoryRetention(.off)
+        XCTAssertEqual(state.historyRetention, .off)
+        XCTAssertTrue(state.history.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: historyStore.fileURL.path))
+    }
+
+    // MARK: - AppState Key Rename Tests
+
+    @MainActor
+    func testAppStateRenameKeyUpdatesLabelSyncsPairedMacsAndRejectsInvalidLabels() async throws {
+        let bridge = InMemoryCoreBridge()
+        let vault = InMemoryKeyVault()
+        let backendStore = InMemoryKeyBackendStore()
+        let signer = SwiftNativeSigner(preferSecureEnclave: false)
+        let state = AppState(
+            core: bridge,
+            vault: vault,
+            backendStore: backendStore,
+            nativeSigner: signer
+        )
+
+        await state.generateKey(algorithm: .p384, label: "Old Key Name")
+        let key = try XCTUnwrap(state.keys.first)
+
+        await state.pair(
+            uriString: "pocketsigner://pair?v=1&addr=nodekey:mac1&token=\(validToken)&name=Studio",
+            deviceName: "iPhone"
+        )
+        await state.pair(
+            uriString: "pocketsigner://pair?v=1&addr=nodekey:mac2&token=\(validToken)&name=Mini",
+            deviceName: "iPhone"
+        )
+        let mac1 = state.macs[0]
+        let mac2 = state.macs[1]
+
+        // Reject empty and CR/LF labels without hitting bridge or syncing Macs.
+        await bridge.resetSyncLog()
+        for bad in ["", "   ", "bad\nline", "bad\rline", "bad\r\nline"] {
+            await state.renameKey(key, to: bad)
+            XCTAssertNotNil(state.lastError, "Expected error for invalid label \(bad.debugDescription)")
+            XCTAssertEqual(state.keys.first?.label, "Old Key Name")
+        }
+        let syncedAfterBad = await bridge.syncedMacIDs
+        XCTAssertTrue(syncedAfterBad.isEmpty)
+
+        // Valid rename trims whitespace, updates keys, and syncs all paired Macs.
+        await state.renameKey(key, to: "  Production Work Key  ")
+        XCTAssertNil(state.lastError)
+        XCTAssertEqual(state.keys.first?.label, "Production Work Key")
+        XCTAssertEqual(state.keys.first?.id, key.id)
+        XCTAssertEqual(state.keys.first?.fingerprint, key.fingerprint)
+
+        let syncedAfterRename = await bridge.syncedMacIDs
+        XCTAssertEqual(Set(syncedAfterRename), Set([mac1.id, mac2.id]), "renameKey must sync all paired Macs")
+    }
+
     private func makePending(
         reqID: String,
         key: PublicKeyInfo,
@@ -759,6 +1129,27 @@ final class ZeroizedFlag: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return _value
+    }
+}
+
+final class MutableClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _now: Date
+
+    init(_ initial: Date) {
+        self._now = initial
+    }
+
+    var now: Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return _now
+    }
+
+    func advance(by seconds: TimeInterval) {
+        lock.lock()
+        _now = _now.addingTimeInterval(seconds)
+        lock.unlock()
     }
 }
 
@@ -854,6 +1245,29 @@ actor InMemoryCoreBridge: PocketSignerCoreProtocol {
 
     func deleteKeyMetadata(keyID: String) async throws {
         keys.removeAll { $0.id == keyID }
+    }
+
+    func renameKey(keyID: String, newLabel: String) async throws -> PublicKeyInfo {
+        if newLabel.unicodeScalars.contains(where: { $0 == "\r" || $0 == "\n" }) {
+            throw PocketSignerCoreError.bridgeFailure("key label must not contain newline characters")
+        }
+        let trimmed = newLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw PocketSignerCoreError.bridgeFailure("key label must not be empty")
+        }
+        guard let idx = keys.firstIndex(where: { $0.id == keyID }) else {
+            throw PocketSignerCoreError.bridgeFailure("key not found")
+        }
+        let old = keys[idx]
+        let updated = PublicKeyInfo(
+            id: old.id,
+            label: trimmed,
+            algorithm: old.algorithm,
+            publicKeyBlob: old.publicKeyBlob,
+            fingerprint: old.fingerprint
+        )
+        keys[idx] = updated
+        return updated
     }
 
     func listKeys() async throws -> [PublicKeyInfo] {

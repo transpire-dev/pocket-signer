@@ -134,11 +134,18 @@ struct PocketSignerApp: App {
         let bridge = XCFrameworkBridge()
         self.bridge = bridge
         let vault = IOSKeychainVault()
+        let historyStore: HistoryStoreProtocol
+        if let stateDirURL = try? Self.preparePrivateStateDirectoryURL() {
+            historyStore = FileHistoryStore(directoryURL: stateDirURL)
+        } else {
+            historyStore = InMemoryHistoryStore()
+        }
         let state = AppState(
             core: bridge,
             vault: vault,
             backendStore: UserDefaultsKeyBackendStore(),
-            nativeSigner: SwiftNativeSigner(preferSecureEnclave: true)
+            nativeSigner: SwiftNativeSigner(preferSecureEnclave: true),
+            historyStore: historyStore
         )
         _appState = State(initialValue: state)
     }
@@ -192,7 +199,7 @@ struct PocketSignerApp: App {
     @MainActor
     private func initializeCoreAndBootstrap() async {
         do {
-            let stateDir = try preparePrivateStateDirectory()
+            let stateDir = try Self.preparePrivateStateDirectoryURL().path
             try await bridge.initialize(stateDir: stateDir, derpMapURL: nil)
             await appState.bootstrap()
             if appState.selectedMac != nil {
@@ -203,7 +210,7 @@ struct PocketSignerApp: App {
         }
     }
 
-    private func preparePrivateStateDirectory() throws -> String {
+    private static func preparePrivateStateDirectoryURL() throws -> URL {
         let fm = FileManager.default
         let base = try fm.url(
             for: .applicationSupportDirectory,
@@ -224,6 +231,6 @@ struct PocketSignerApp: App {
         var resourceValues = URLResourceValues()
         resourceValues.isExcludedFromBackup = true
         try dirURL.setResourceValues(resourceValues)
-        return dirURL.path
+        return dirURL
     }
 }

@@ -7,6 +7,8 @@ struct KeysView: View {
     @State private var showingNewKeySheet = false
     @State private var copiedKeyID: String?
     @State private var keyToDelete: PublicKeyInfo?
+    @State private var keyToRename: PublicKeyInfo?
+    @State private var renameDraft: String = ""
 
     var body: some View {
         NavigationStack {
@@ -33,6 +35,13 @@ struct KeysView: View {
                                             copiedKeyID = nil
                                         }
                                     }
+                                },
+                                onRename: {
+                                    renameDraft = key.label
+                                    keyToRename = key
+                                },
+                                onDelete: {
+                                    keyToDelete = key
                                 }
                             )
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -74,6 +83,29 @@ struct KeysView: View {
             } message: { key in
                 Text("This permanently removes the private key from this device. It cannot be recovered.")
             }
+            .alert(
+                "Rename Key",
+                isPresented: Binding(
+                    get: { keyToRename != nil },
+                    set: { if !$0 { keyToRename = nil } }
+                ),
+                presenting: keyToRename
+            ) { key in
+                TextField("Key Label", text: $renameDraft)
+                    .autocorrectionDisabled()
+                Button("Save") {
+                    let target = key
+                    let draft = renameDraft
+                    keyToRename = nil
+                    Task { await appState.renameKey(target, to: draft) }
+                }
+                .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.isBusy)
+                Button("Cancel", role: .cancel) {
+                    keyToRename = nil
+                }
+            } message: { _ in
+                Text("Updates this key's label locally and syncs it to paired Macs.")
+            }
         }
     }
 }
@@ -83,14 +115,34 @@ private struct KeyRowView: View {
     let backend: KeyStorageBackend
     let isCopied: Bool
     let onCopyPublicKey: () -> Void
+    let onRename: () -> Void
+    let onDelete: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(key.label)
                     .font(.headline)
                 Spacer()
                 StorageBackendBadge(backend: backend)
+                Menu {
+                    Button(action: onCopyPublicKey) {
+                        Label("Copy authorized_keys Line", systemImage: "doc.on.doc")
+                    }
+                    Button(action: onRename) {
+                        Label("Rename Key…", systemImage: "pencil")
+                    }
+                    Divider()
+                    Button(role: .destructive, action: onDelete) {
+                        Label("Delete Key…", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Key Actions")
+                }
+                .buttonStyle(.borderless)
             }
 
             Text(key.algorithm)

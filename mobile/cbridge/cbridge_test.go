@@ -115,11 +115,43 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "FAIL: register_raw_public_key unexpected output: %s\n", reg);
 		return 1;
 	}
+
+	/* Extract registered key id and exercise ps_rename_key. */
+	const char* id_prefix = strstr(reg, "\"id\":\"");
+	if (!id_prefix) {
+		fprintf(stderr, "FAIL: register_raw_public_key missing id field: %s\n", reg);
+		return 1;
+	}
+	id_prefix += 6;
+	const char* id_end = strchr(id_prefix, '"');
+	if (!id_end || (size_t)(id_end - id_prefix) >= 64) {
+		fprintf(stderr, "FAIL: malformed id field: %s\n", reg);
+		return 1;
+	}
+	char key_id[64];
+	memcpy(key_id, id_prefix, (size_t)(id_end - id_prefix));
+	key_id[id_end - id_prefix] = '\0';
 	ps_free_string(reg);
+
+	char* renamed = ps_rename_key(key_id, "C Harness Renamed", &err);
+	if (!renamed || err != NULL) die("ps_rename_key", err);
+	if (strstr(renamed, "C Harness Renamed") == NULL) {
+		fprintf(stderr, "FAIL: ps_rename_key unexpected output: %s\n", renamed);
+		return 1;
+	}
+	ps_free_string(renamed);
+
+	char* bad_rename = ps_rename_key(key_id, "bad\nlabel", &err);
+	if (bad_rename != NULL || err == NULL) {
+		fprintf(stderr, "FAIL: ps_rename_key accepted newline label\n");
+		return 1;
+	}
+	ps_free_string(err);
+	err = NULL;
 
 	char* keys = ps_list_keys(&err);
 	if (!keys || err != NULL) die("ps_list_keys", err);
-	if (strstr(keys, "C Harness PQ") == NULL || strstr(keys, "C Harness P384") == NULL) {
+	if (strstr(keys, "C Harness PQ") == NULL || strstr(keys, "C Harness Renamed") == NULL) {
 		fprintf(stderr, "FAIL: list_keys missing keys: %s\n", keys);
 		return 1;
 	}

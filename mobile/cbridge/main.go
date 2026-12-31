@@ -114,6 +114,12 @@ func ps_delete_key_metadata(keyID *C.char, errOut **C.char) C.int {
 	return returnStatus(mobile.DeleteKeyMetadata(cToGoString(keyID)), errOut)
 }
 
+//export ps_rename_key
+func ps_rename_key(keyID *C.char, newLabel *C.char, errOut **C.char) *C.char {
+	data, err := mobile.RenameKey(cToGoString(keyID), cToGoString(newLabel))
+	return returnJSON(data, err, errOut)
+}
+
 //export ps_list_keys
 func ps_list_keys(errOut **C.char) *C.char {
 	data, err := mobile.ListKeys()

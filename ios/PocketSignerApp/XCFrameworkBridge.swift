@@ -71,6 +71,17 @@ final class XCFrameworkBridge: PocketSignerCoreProtocol, @unchecked Sendable {
         }
     }
 
+    func renameKey(keyID: String, newLabel: String) async throws -> PublicKeyInfo {
+        let jsonData = try await runJSONCall { errOut in
+            keyID.withCString { keyPtr in
+                newLabel.withCString { labelPtr in
+                    ps_rename_key(keyPtr, labelPtr, errOut)
+                }
+            }
+        }
+        return try PocketSignerJSON.makeDecoder().decode(PublicKeyInfo.self, from: jsonData)
+    }
+
     func listKeys() async throws -> [PublicKeyInfo] {
         let jsonData = try await runJSONCall { errOut in
             ps_list_keys(errOut)

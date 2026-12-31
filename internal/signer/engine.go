@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -265,6 +266,45 @@ func (e *Engine) ListKeys() ([]protocol.PublicKeyInfo, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return clonePublicKeyInfos(e.state.Keys), nil
+}
+
+// RenameKey updates the label for keyID, persists state.json atomically (rolling back
+// in-memory state on save failure), and returns the updated PublicKeyInfo.
+// Rejects empty/whitespace-only labels and labels containing CR or LF so authorized_keys
+// lines remain single-line and well-formed.
+func (e *Engine) RenameKey(keyID, newLabel string) (protocol.PublicKeyInfo, error) {
+	if err := validateKeyID(keyID); err != nil {
+		return protocol.PublicKeyInfo{}, err
+	}
+	if strings.ContainsAny(newLabel, "\r\n") {
+		return protocol.PublicKeyInfo{}, errors.New("signer: key label must not contain newline characters")
+	}
+	trimmed := strings.TrimSpace(newLabel)
+	if trimmed == "" {
+		return protocol.PublicKeyInfo{}, errors.New("signer: key label must not be empty")
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	idx := -1
+	for i, k := range e.state.Keys {
+		if k.ID == keyID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return protocol.PublicKeyInfo{}, fmt.Errorf("%w: %s", ErrKeyNotFound, keyID)
+	}
+
+	prevLabel := e.state.Keys[idx].Label
+	e.state.Keys[idx].Label = trimmed
+	if err := saveState(e.statePath(), e.state); err != nil {
+		e.state.Keys[idx].Label = prevLabel
+		return protocol.PublicKeyInfo{}, err
+	}
+	return clonePublicKeyInfo(e.state.Keys[idx]), nil
 }
 
 // DeleteKey deletes the key's private envelope from the vault and removes its metadata.

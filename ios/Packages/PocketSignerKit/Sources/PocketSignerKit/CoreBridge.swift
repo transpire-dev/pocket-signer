@@ -25,6 +25,7 @@ public protocol PocketSignerCoreProtocol: Sendable {
     func registerRawPublicKey(_ request: RegisterRawKeyRequest) async throws -> PublicKeyInfo
     func registerKeyMetadata(_ keyInfo: PublicKeyInfo) async throws
     func deleteKeyMetadata(keyID: String) async throws
+    func renameKey(keyID: String, newLabel: String) async throws -> PublicKeyInfo
     func listKeys() async throws -> [PublicKeyInfo]
 
     func pair(uri: String, deviceName: String, apnsToken: String?) async throws -> PairedMac
