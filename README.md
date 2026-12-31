@@ -1,9 +1,172 @@
 # pocket-signer
 
-An iPhone-backed SSH and short-lived certificate signer for **P-384**, **P-521**, and **ML-DSA** keys (`ssh-mldsa44-ed25519`), using Face ID and device-only iOS Keychain storage over `tailcat`.
+An iPhone-backed SSH and short-lived certificate signer for post-quantum hybrid (**ML-DSA-87 + P-384**, **ML-DSA-44 + Ed25519**) and **NIST P-384 / P-521** keys, using Face ID, Apple Secure Enclave / device-only iOS Keychain storage, and `tailcat`.
 
-See [docs/design.md](docs/design.md) for the current architecture notes, security model, wake-up / push trade-offs, and open questions.
+Long-lived SSH private keys stay off your development Mac and live on your iPhone. Before unlocking a key, the iPhone parses the raw SSH signing payload itself (`internal/inspect`) and shows you a phone-verified breakdown of what you are signing.
 
-## Model
+## Supported Algorithms
 
-Open source (self-buildable for free, auditable Keychain and signing code), with a paid App Store build planned to cover Apple Developer signing and optional infrastructure.
+| Algorithm | Wire Name | Role | iOS Private Key Storage | Signing Engine |
+| :--- | :--- | :--- | :--- | :--- |
+| **ML-DSA-87 + P-384** (OpenSSH 10.7) | `ssh-mldsa87-p384` | **Primary (Post-Quantum Hybrid)** | **Secure Enclave** on iOS 26+ hardware (`SecureEnclave.MLDSA87` + SE P-384 when supported); honest fallback to `Keychain (Device-Only)` | Swift-native (private keys never enter Go) |
+| **NIST P-384** | `ecdsa-sha2-nistp384` | **Primary (Broad OpenSSH)** | **Secure Enclave** when supported; honest fallback to `Keychain (Device-Only)` | Swift-native (private keys never enter Go) |
+| **NIST P-521** | `ecdsa-sha2-nistp521` | Compatibility | `Keychain (Device-Only)` (biometric) | Swift-native (`CryptoKit.P521`) |
+| **ML-DSA-44 + Ed25519** (OpenSSH 10.6) | `ssh-mldsa44-ed25519` | Compatibility | `Keychain (Device-Only)` (biometric) | Go core (`ps_approve_with_key`, zeroed immediately after call) |
+
+Every key in the iOS app displays an honest badge (**Secure Enclave** vs **Keychain (Device-Only)**) reflecting where its private key actually resides.
+
+## Quickstart
+
+### 1. Build the Mac CLI and Simulator
+
+```bash
+go build -o ./bin/pocket-signer ./cmd/pocket-signer
+go build -o ./bin/pocket-signer-sim ./cmd/pocket-signer-sim
+```
+
+### 2. Start the Mac SSH Agent
+
+```bash
+./bin/pocket-signer agent
+```
+
+By default, state lives in `~/.config/pocket-signer` (override with `--config-dir` or `$POCKET_SIGNER_CONFIG_DIR`). Point your shell at the printed socket:
+
+```bash
+export SSH_AUTH_SOCK=~/.config/pocket-signer/agent.sock
+```
+
+You can inspect daemon health and cached keys at any time:
+
+```bash
+./bin/pocket-signer status
+./bin/pocket-signer keys
+```
+
+### 3. Pair Your iPhone
+
+Build and install the iOS app following [ios/README.md](ios/README.md), generate a key in the **Keys** tab, then run on your Mac:
+
+```bash
+./bin/pocket-signer pair --name "Work Mac"
+```
+
+Scan the terminal QR code (or paste the printed `pocketsigner://pair?...` URI) in the iOS app's **Macs** tab. Public keys are cached locally on the Mac so `ssh-add -l` and SSH key negotiation never wake the phone.
+
+### 4. Recommended Workflow: Daily Short-Lived Certificates
+
+Minting a short-lived certificate once per day requires **zero push servers and zero third-party wake-up metadata**:
+
+```bash
+# Standard OpenSSH user certificate (default 12h lifetime, P-384 subject key)
+./bin/pocket-signer cert mint \
+  --principals "$USER" \
+  --type p384 \
+  --valid-for 12h \
+  --out ~/.ssh/id_pocket_daily \
+  --load-agent
+```
+
+Approve the certificate request once on your iPhone (the app displays certificate type, key ID, principals, serial, and exact validity window). With `--load-agent`, `pocket-signer agent` serves the ephemeral key + certificate locally in RAM until it expires.
+
+#### `allmyram` Day Keys
+
+```bash
+./bin/pocket-signer cert mint --allmyram
+```
+
+This writes `~/.config/allmyram/day-key` (`0600`) and `day-key-cert.pub` (`0644`).
+
+> **Note:** Unmodified `allmyram` currently checks `CheckOwnerKeyType` for P-256 / Ed25519 owner keys until updated to accept P-384 / P-521 / ML-DSA owner keys.
+
+### 5. Headless Dry-Run with `pocket-signer-sim`
+
+You can exercise the full pairing, inspection, signing, and certificate workflow locally without an iPhone:
+
+```bash
+# Terminal 1: start the Mac agent
+./bin/pocket-signer agent
+
+# Terminal 2: generate a simulator key and pair
+./bin/pocket-signer-sim init
+./bin/pocket-signer-sim keygen --algo mldsa87-p384 --label "Sim PQ"
+
+# Start pairing on the Mac, copy the pocketsigner://pair URI, then:
+./bin/pocket-signer-sim pair --uri 'pocketsigner://pair?...' --name "DryRunSim"
+
+# Watch and interactively approve/reject incoming requests:
+./bin/pocket-signer-sim watch --mac <mac-id>
+```
+
+## Wake-Up / Push Notification Modes
+
+iOS suspends background apps aggressively. Push notifications are strictly optional and **never contain challenges, hostnames, keys, or signatures**—only a minimal wake-up ping with a `request_id` deep link (`pocketsigner://approve?req=<id>`).
+
+Configure per-device push mode on your Mac:
+
+```bash
+# Default: no push (pull manually or use daily short-lived certs)
+./bin/pocket-signer devices set-push <device-id> --mode none
+
+# ntfy (public or self-hosted)
+./bin/pocket-signer devices set-push <device-id> --mode ntfy \
+  --ntfy-url https://ntfy.example.com/my-topic \
+  --ntfy-token "$NTFY_TOKEN"
+
+# Direct APNs with your own Apple Developer .p8 key
+# First configure "apns" in ~/.config/pocket-signer/config.json:
+#   "apns": {
+#     "team_id": "YOUR_TEAM_ID",
+#     "key_id": "YOUR_KEY_ID",
+#     "key_path": "/path/to/AuthKey_XXXXXXXXXX.p8",
+#     "bundle_id": "com.yourdomain.pocketsigner",
+#     "sandbox": true
+#   }
+./bin/pocket-signer devices set-push <device-id> --mode apns \
+  --apns-token <device-token-hex>
+
+# Generic HTTPS webhook
+./bin/pocket-signer devices set-push <device-id> --mode webhook \
+  --webhook-url https://hooks.example.com/wake \
+  --webhook-token "$WEBHOOK_TOKEN"
+
+# Send a test wake-up notification
+./bin/pocket-signer push test <device-id>
+```
+
+## Honest Security Model
+
+- **Secure Enclave vs. Device-Only Keychain:**
+  - On iOS 26+ hardware supporting Secure Enclave ML-DSA-87 and SE P-384, `ssh-mldsa87-p384` and `ecdsa-sha2-nistp384` private keys stay inside hardware (`Secure Enclave` badge) and never cross into Go or app RAM.
+  - For compatibility keys (`ecdsa-sha2-nistp521`, `ssh-mldsa44-ed25519`) and Simulator/older-OS fallbacks, keys are stored in the iOS Keychain with `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly` + `biometryCurrentSet` and **never** `kSecAttrSynchronizable` (`Keychain (Device-Only)` badge). This prevents iCloud/device-backup exfiltration and eliminates dev-Mac user-space key theft, though key bytes exist briefly in app memory during signing (and are explicitly zeroed immediately afterward) and would be exposed under a full iOS kernel/device compromise.
+- **Phone-Verified Payloads vs. Untrusted Mac Hints:**
+  - The phone independently parses raw `to_sign` bytes (`ssh_userauth`, `ssh_sig`, `ssh_certificate`, `allmyram_approval`, `allmyram_revocation`, `allmyram_sink_record`, and `unknown_raw`) and refuses trailing bytes.
+  - Any `client_hint` sent by the Mac is rendered in a muted **"Mac hint (unverified)"** box separated from the **Phone-Verified Payload**.
+  - High-risk operations (`allmyram_revocation`, unrecognized/malformed `unknown_raw` payloads, or key fingerprint mismatches) display a prominent red warning banner.
+- **`tailcat` / DERP Relay Metadata Transparency:**
+  - Mac-to-phone connections run over `tailcat` (WireGuard/Noise), providing end-to-end encryption and mutual authentication pinned to paired node public keys.
+  - When NAT traversal routes through public Tailscale DERP relays, those relays **cannot** read challenges, payloads, or signatures, **but they can observe connection timing and endpoint IP addresses**. If you want to avoid public DERP relays entirely, pass `--derp-map-url` to `pocket-signer agent` pointing at your own private DERP map.
+- **Post-Quantum Implementation Roadmap:**
+  - Native iOS 26+ `ssh-mldsa87-p384` signing uses Apple CryptoKit / Secure Enclave.
+  - Adopting a formally verified constant-time ML-DSA implementation such as [`pq-code-package/mldsa-native`](https://github.com/pq-code-package/mldsa-native) for Go/C fallback paths (`ssh-mldsa44-ed25519`) is a tracked hardening milestone.
+
+## Multi-Device & YubiKey Backup ("One Key Is No Key")
+
+Do not copy private keys off your iPhone. Instead, enroll **two independent keys**:
+
+1. **Primary:** Your iPhone key (Face ID ergonomics for daily use).
+2. **Backup:** A hardware token (such as a YubiKey 5C PIV P-384 key) or a second iOS device running Pocket Signer.
+
+Authorize **both** public keys in `authorized_keys`, SSH CA trusted-user-CA lists, or `allmyram` owner allowlists. If your phone is lost or broken:
+
+1. Revoke the lost phone on your Mac:
+   ```bash
+   ./bin/pocket-signer devices list
+   ./bin/pocket-signer devices revoke <device-id>
+   ```
+2. Log in with your backup key and remove the lost phone's public key from remote servers / CA configs.
+
+## Further Reading
+
+- [ios/README.md](ios/README.md) — building `PocketSignerCore.xcframework`, XcodeGen setup, `Local.xcconfig`, APNs setup, and `swift test`.
+- [docs/design.md](docs/design.md) — original design notes and trade-offs.

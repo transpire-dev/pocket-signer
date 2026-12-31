@@ -1,0 +1,4 @@
+// Base Xcode build settings for PocketSignerApp.
+// Create git-ignored ios/Local.xcconfig to override DEVELOPMENT_TEAM,
+// PRODUCT_BUNDLE_IDENTIFIER, or CODE_SIGN_ENTITLEMENTS for personal signing / APNs.
+#include? "../Local.xcconfig"

@@ -1,0 +1,182 @@
+import PocketSignerKit
+import SwiftUI
+import UIKit
+
+struct MacsView: View {
+    @Bindable var appState: AppState
+    @State private var showingPairSheet = false
+    @State private var manualURI: String = ""
+    @State private var deviceName: String = UIDevice.current.name
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if appState.macs.isEmpty {
+                    ContentUnavailableView(
+                        "No Paired Macs",
+                        systemImage: "desktopcomputer",
+                        description: Text("Run 'pocket-signer pair' on your Mac and scan the QR code or paste the pocketsigner://pair URI.")
+                    )
+                } else {
+                    List {
+                        ForEach(appState.macs) { mac in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(mac.name)
+                                        .font(.headline)
+                                    if mac.id == appState.selectedMacID {
+                                        Text("Active")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.accentColor.opacity(0.15))
+                                            .foregroundStyle(Color.accentColor)
+                                            .clipShape(Capsule())
+                                    }
+                                    Spacer()
+                                }
+
+                                Text("ID: \(mac.id)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+
+                                Text("Paired \(mac.pairedAt.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+
+                                HStack(spacing: 10) {
+                                    Button {
+                                        Task { await appState.syncKeys(macID: mac.id) }
+                                    } label: {
+                                        Label("Sync Keys", systemImage: "arrow.triangle.2.circlepath")
+                                            .font(.caption)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .disabled(appState.isBusy)
+
+                                    if mac.id != appState.selectedMacID {
+                                        Button("Select") {
+                                            appState.selectedMacID = mac.id
+                                        }
+                                        .font(.caption)
+                                        .buttonStyle(.bordered)
+                                    }
+                                }
+                                .padding(.top, 2)
+                            }
+                            .padding(.vertical, 4)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) {
+                                    Task { await appState.unpairMac(mac) }
+                                } label: {
+                                    Label("Unpair", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Macs")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingPairSheet = true
+                    } label: {
+                        Label("Pair Mac", systemImage: "qrcode.viewfinder")
+                    }
+                    .disabled(appState.isBusy)
+                }
+            }
+            .sheet(isPresented: $showingPairSheet) {
+                PairMacSheet(
+                    appState: appState,
+                    initialURI: appState.pendingPairingURI?.rawURI ?? manualURI,
+                    deviceName: $deviceName
+                )
+            }
+            .onChange(of: appState.pendingPairingURI) { _, newValue in
+                if let newValue {
+                    manualURI = newValue.rawURI
+                    showingPairSheet = true
+                }
+            }
+        }
+    }
+}
+
+private struct PairMacSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var appState: AppState
+    @State private var uriText: String
+    @Binding var deviceName: String
+
+    init(appState: AppState, initialURI: String, deviceName: Binding<String>) {
+        self.appState = appState
+        _uriText = State(initialValue: initialURI)
+        _deviceName = deviceName
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    QRScannerView { scanned in
+                        uriText = scanned
+                    }
+                    .frame(height: 260)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Device Name (shown on Mac)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        TextField("iPhone", text: $deviceName)
+                            .textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled()
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Pairing URI (scan QR above or paste manually)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        TextField("pocketsigner://pair?v=1&addr=...&token=...", text: $uriText, axis: .vertical)
+                            .lineLimit(3...5)
+                            .font(.caption.monospaced())
+                            .textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    }
+
+                    Button {
+                        Task {
+                            await appState.pair(
+                                uriString: uriText,
+                                deviceName: deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    ? "iPhone"
+                                    : deviceName
+                            )
+                            if appState.lastError == nil {
+                                dismiss()
+                            }
+                        }
+                    } label: {
+                        Label("Pair with Mac", systemImage: "link.badge.plus")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(uriText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.isBusy)
+                }
+                .padding()
+            }
+            .navigationTitle("Pair Mac")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        appState.pendingPairingURI = nil
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+}
