@@ -1,0 +1,6 @@
+.superpowers/
+build/
+*.xcframework
+ios/Local.xcconfig
+ios/PocketSigner.xcodeproj
+.DS_Store
