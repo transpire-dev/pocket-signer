@@ -17,7 +17,15 @@ Every key in the iOS app displays a badge (**Secure Enclave** vs **Keychain (Dev
 
 ## Quickstart
 
-### 1. Build the Host CLI and Simulator (macOS or Linux)
+### 1. Install or Build the Host CLI (macOS or Linux)
+
+Install with Go:
+
+```bash
+go install github.com/transpire-dev/pocket-signer/cmd/pocket-signer@latest
+```
+
+Or build from a local checkout (including the headless simulator):
 
 ```bash
 go build -o ./bin/pocket-signer ./cmd/pocket-signer
@@ -65,10 +73,10 @@ If you are used to copying `~/.ssh/id_*.pub` into `~/.ssh/authorized_keys` on ev
 **One-time server setup (works without root access):** add one `cert-authority` line to `~/.ssh/authorized_keys` on each target machine (or configure `TrustedUserCAKeys` in `/etc/ssh/sshd_config` for host-wide trust):
 
 ```text
-cert-authority,principals="gavin" ssh-mldsa87-p384 AAAA... iPhone Primary
+cert-authority,principals="alice" ssh-mldsa87-p384 AAAA... iPhone Primary
 ```
 
-You never touch `authorized_keys` again when you rotate laptops, add a backup key, or spin up a fresh container. Once each morning, your Mac generates a throwaway keypair, your iPhone stamps it for 12 hours behind Face ID, and all day `ssh` runs locally with zero phone prompts, zero push servers, and zero third-party wake-up metadata. When the 12-hour window ends, the badge expires automatically.
+You never touch `authorized_keys` again when you rotate laptops, add a backup key, or spin up a fresh container. Once each morning, your host generates a throwaway keypair, your iPhone stamps it for 12 hours behind Face ID, and all day `ssh` runs locally with zero phone prompts, zero push servers, and zero third-party wake-up metadata. When the 12-hour window ends, the badge expires automatically.
 
 > **Where certificates do not apply:** Personal GitHub and GitLab accounts still require plain SSH public keys rather than user CA certificates (GitHub Enterprise supports SSH CAs). For those targets, Pocket Signer signs individual challenges directly with your iPhone key over the same `SSH_AUTH_SOCK` socket.
 
@@ -155,13 +163,13 @@ Configure per-device push mode on your host:
 
 - **Secure Enclave vs. Device-Only Keychain:**
   - On iOS 26+ hardware supporting Secure Enclave ML-DSA-87 and SE P-384, `ssh-mldsa87-p384` and `ecdsa-sha2-nistp384` private keys stay inside hardware (`Secure Enclave` badge) and never cross into Go or app RAM.
-  - For compatibility keys (`ecdsa-sha2-nistp521`, `ssh-mldsa44-ed25519`) and Simulator/older-OS fallbacks, keys are stored in the iOS Keychain with `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly` + `biometryCurrentSet` and **never** `kSecAttrSynchronizable` (`Keychain (Device-Only)` badge). This prevents iCloud/device-backup exfiltration and eliminates dev-Mac user-space key theft, though key bytes exist briefly in app memory during signing (and are explicitly zeroed immediately afterward) and would be exposed under a full iOS kernel/device compromise.
-- **Phone-Verified Payloads vs. Untrusted Mac Hints:**
+  - For compatibility keys (`ecdsa-sha2-nistp521`, `ssh-mldsa44-ed25519`) and Simulator/older-OS fallbacks, keys are stored in the iOS Keychain with `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly` + `biometryCurrentSet` and **never** `kSecAttrSynchronizable` (`Keychain (Device-Only)` badge). This prevents iCloud/device-backup exfiltration and eliminates dev-machine user-space key theft, though key bytes exist briefly in app memory during signing (and are explicitly zeroed immediately afterward) and would be exposed under a full iOS kernel/device compromise.
+- **Phone-Verified Payloads vs. Untrusted Host Hints:**
   - The phone independently parses raw `to_sign` bytes (`ssh_userauth`, `ssh_sig`, `ssh_certificate`, `allmyram_approval`, `allmyram_revocation`, `allmyram_sink_record`, and `unknown_raw`) and refuses trailing bytes.
-  - Any `client_hint` sent by the Mac is rendered in a muted **"Mac hint (unverified)"** box separated from the **Phone-Verified Payload**.
+  - Any `client_hint` sent by the host is rendered in a muted **"Mac hint (unverified)"** box separated from the **Phone-Verified Payload**.
   - High-risk operations (`allmyram_revocation`, unrecognized/malformed `unknown_raw` payloads, or key fingerprint mismatches) display a prominent red warning banner.
 - **`tailcat` / DERP Relay Metadata Transparency:**
-  - Mac-to-phone connections run over `tailcat` (WireGuard/Noise), providing end-to-end encryption and mutual authentication pinned to paired node public keys.
+  - Host-to-phone connections run over `tailcat` (WireGuard/Noise), providing end-to-end encryption and mutual authentication pinned to paired node public keys.
   - When NAT traversal routes through public Tailscale DERP relays, those relays **cannot** read challenges, payloads, or signatures, **but they can observe connection timing and endpoint IP addresses**. If you want to avoid public DERP relays entirely, pass `--derp-map-url` to `pocket-signer agent` pointing at your own private DERP map.
 - **Post-Quantum Implementation Roadmap:**
   - Native iOS 26+ `ssh-mldsa87-p384` signing uses Apple CryptoKit / Secure Enclave.
@@ -176,7 +184,7 @@ Do not copy private keys off your iPhone. Instead, enroll **two independent keys
 
 Authorize **both** public keys in `authorized_keys`, SSH CA trusted-user-CA lists, or `allmyram` owner allowlists. If your phone is lost or broken:
 
-1. Revoke the lost phone on your Mac:
+1. Revoke the lost phone on your host:
    ```bash
    ./bin/pocket-signer devices list
    ./bin/pocket-signer devices revoke <device-id>
@@ -186,4 +194,9 @@ Authorize **both** public keys in `authorized_keys`, SSH CA trusted-user-CA list
 ## Further Reading
 
 - [ios/README.md](ios/README.md) — building `PocketSignerCore.xcframework`, XcodeGen setup, `Local.xcconfig`, APNs setup, and `swift test`.
+- [SECURITY.md](SECURITY.md) — vulnerability reporting and threat-model scope.
 - [docs/design.md](docs/design.md) — original design notes and trade-offs.
+
+## License
+
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for details.

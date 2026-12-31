@@ -1,0 +1,53 @@
+# Copyright 2027 Gavin Carothers
+# SPDX-License-Identifier: Apache-2.0
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  license:
+    name: License headers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/check-license-headers.sh
+
+  go:
+    name: Go (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Test (Go)
+        run: go test -race ./...
+      - name: Test (C bridge)
+        run: go test -tags cbridge -race ./mobile/cbridge
+      - name: Cross-compile Linux host binaries
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/pocket-signer ./cmd/pocket-signer-sim
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ./cmd/pocket-signer ./cmd/pocket-signer-sim
+
+  swift:
+    name: Swift (PocketSignerKit)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run PocketSignerKit tests
+        working-directory: ios/Packages/PocketSignerKit
+        run: swift test
