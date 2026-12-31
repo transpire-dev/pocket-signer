@@ -14,8 +14,8 @@ import (
 	"golang.org/x/crypto/ssh"
 	sshagent "golang.org/x/crypto/ssh/agent"
 
-	"pocketsigner.org/internal/crypto"
-	"pocketsigner.org/internal/state"
+	"github.com/transpire-dev/pocket-signer/internal/crypto"
+	"github.com/transpire-dev/pocket-signer/internal/state"
 )
 
 const wakeTimeout = 10 * time.Second

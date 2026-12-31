@@ -18,7 +18,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"pocketsigner.org/internal/crypto"
+	"github.com/transpire-dev/pocket-signer/internal/crypto"
 )
 
 const (

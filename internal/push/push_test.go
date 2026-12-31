@@ -24,7 +24,7 @@ import (
 	"testing"
 	"time"
 
-	"pocketsigner.org/internal/state"
+	"github.com/transpire-dev/pocket-signer/internal/state"
 )
 
 func generateTestP8Key(t *testing.T) (string, *ecdsa.PrivateKey) {

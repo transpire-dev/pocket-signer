@@ -10,7 +10,7 @@ import (
 	"net"
 	"sync"
 
-	"pocketsigner.org/internal/protocol"
+	"github.com/transpire-dev/pocket-signer/internal/protocol"
 	"tailscale.com/types/key"
 )
 

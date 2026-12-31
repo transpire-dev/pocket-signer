@@ -17,11 +17,11 @@ import (
 
 	"tailscale.com/types/key"
 
-	"pocketsigner.org/internal/crypto"
-	"pocketsigner.org/internal/inspect"
-	"pocketsigner.org/internal/protocol"
-	"pocketsigner.org/internal/signer"
-	"pocketsigner.org/internal/transport"
+	"github.com/transpire-dev/pocket-signer/internal/crypto"
+	"github.com/transpire-dev/pocket-signer/internal/inspect"
+	"github.com/transpire-dev/pocket-signer/internal/protocol"
+	"github.com/transpire-dev/pocket-signer/internal/signer"
+	"github.com/transpire-dev/pocket-signer/internal/transport"
 )
 
 const (

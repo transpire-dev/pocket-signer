@@ -17,8 +17,8 @@ import (
 	"runtime"
 	"testing"
 
-	"pocketsigner.org/internal/crypto"
-	"pocketsigner.org/mobile"
+	"github.com/transpire-dev/pocket-signer/internal/crypto"
+	"github.com/transpire-dev/pocket-signer/mobile"
 )
 
 func TestCBridgeArchiveAndHeaderABI(t *testing.T) {

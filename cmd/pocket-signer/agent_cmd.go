@@ -19,10 +19,10 @@ import (
 
 	"tailscale.com/types/key"
 
-	"pocketsigner.org/internal/agent"
-	"pocketsigner.org/internal/push"
-	"pocketsigner.org/internal/state"
-	"pocketsigner.org/internal/transport"
+	"github.com/transpire-dev/pocket-signer/internal/agent"
+	"github.com/transpire-dev/pocket-signer/internal/push"
+	"github.com/transpire-dev/pocket-signer/internal/state"
+	"github.com/transpire-dev/pocket-signer/internal/transport"
 )
 
 func cmdAgent(defaultDir string, args []string, stdout, stderr io.Writer) error {

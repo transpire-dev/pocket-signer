@@ -25,7 +25,7 @@ import (
 	"syscall"
 	"time"
 
-	"pocketsigner.org/internal/state"
+	"github.com/transpire-dev/pocket-signer/internal/state"
 )
 
 const (

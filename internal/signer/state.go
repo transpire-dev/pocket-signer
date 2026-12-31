@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"pocketsigner.org/internal/protocol"
+	"github.com/transpire-dev/pocket-signer/internal/protocol"
 )
 
 const (

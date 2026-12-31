@@ -13,8 +13,8 @@ import (
 	"io"
 	"time"
 
-	"pocketsigner.org/internal/push"
-	"pocketsigner.org/internal/state"
+	"github.com/transpire-dev/pocket-signer/internal/push"
+	"github.com/transpire-dev/pocket-signer/internal/state"
 )
 
 func cmdPush(defaultDir string, args []string, stdout, stderr io.Writer) error {

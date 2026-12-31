@@ -24,12 +24,12 @@ import (
 	sshagent "golang.org/x/crypto/ssh/agent"
 	"tailscale.com/types/key"
 
-	"pocketsigner.org/internal/agent"
-	"pocketsigner.org/internal/crypto"
-	"pocketsigner.org/internal/protocol"
-	"pocketsigner.org/internal/push"
-	"pocketsigner.org/internal/state"
-	"pocketsigner.org/internal/transport"
+	"github.com/transpire-dev/pocket-signer/internal/agent"
+	"github.com/transpire-dev/pocket-signer/internal/crypto"
+	"github.com/transpire-dev/pocket-signer/internal/protocol"
+	"github.com/transpire-dev/pocket-signer/internal/push"
+	"github.com/transpire-dev/pocket-signer/internal/state"
+	"github.com/transpire-dev/pocket-signer/internal/transport"
 )
 
 type spyNotifier struct {

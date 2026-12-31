@@ -17,8 +17,8 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
-	"pocketsigner.org/internal/crypto"
-	"pocketsigner.org/internal/protocol"
+	"github.com/transpire-dev/pocket-signer/internal/crypto"
+	"github.com/transpire-dev/pocket-signer/internal/protocol"
 )
 
 const maxPollWait = 30 * time.Second

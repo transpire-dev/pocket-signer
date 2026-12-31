@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"pocketsigner.org/internal/agent"
-	"pocketsigner.org/internal/state"
+	"github.com/transpire-dev/pocket-signer/internal/agent"
+	"github.com/transpire-dev/pocket-signer/internal/state"
 )
 
 func cmdPair(defaultDir string, args []string, stdout, stderr io.Writer) error {

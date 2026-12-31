@@ -11,8 +11,8 @@ import (
 	"net"
 	"time"
 
-	"pocketsigner.org/internal/protocol"
-	"pocketsigner.org/internal/state"
+	"github.com/transpire-dev/pocket-signer/internal/protocol"
+	"github.com/transpire-dev/pocket-signer/internal/state"
 )
 
 const (

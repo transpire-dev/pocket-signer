@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"pocketsigner.org/internal/agent"
-	"pocketsigner.org/internal/cert"
+	"github.com/transpire-dev/pocket-signer/internal/agent"
+	"github.com/transpire-dev/pocket-signer/internal/cert"
 )
 
 const allmyramKeyTypeNote = "Note: unmodified allmyram currently checks CheckOwnerKeyType for P-256/Ed25519 until updated for P-384/P-521/ML-DSA."

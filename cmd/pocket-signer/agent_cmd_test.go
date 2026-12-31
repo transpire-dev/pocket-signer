@@ -15,7 +15,7 @@ import (
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 
-	"pocketsigner.org/internal/transport"
+	"github.com/transpire-dev/pocket-signer/internal/transport"
 )
 
 func TestDeriveHostIDPersistentAcrossServerKeyReloads(t *testing.T) {

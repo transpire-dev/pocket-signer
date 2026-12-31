@@ -20,7 +20,7 @@ import (
 	"sync/atomic"
 
 	"github.com/tailscale/tailcat"
-	"pocketsigner.org/internal/protocol"
+	"github.com/transpire-dev/pocket-signer/internal/protocol"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 	"tailscale.com/wgengine/filter"

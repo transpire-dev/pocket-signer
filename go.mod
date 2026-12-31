@@ -1,4 +1,4 @@
-module pocketsigner.org
+module github.com/transpire-dev/pocket-signer
 
 go 1.27.5
 

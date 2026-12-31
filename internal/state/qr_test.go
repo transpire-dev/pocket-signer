@@ -10,7 +10,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"pocketsigner.org/internal/protocol"
+	"github.com/transpire-dev/pocket-signer/internal/protocol"
 )
 
 func TestRenderTerminalQR(t *testing.T) {

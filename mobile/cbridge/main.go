@@ -29,7 +29,7 @@ import (
 	"fmt"
 	"unsafe"
 
-	"pocketsigner.org/mobile"
+	"github.com/transpire-dev/pocket-signer/mobile"
 )
 
 func main() {}

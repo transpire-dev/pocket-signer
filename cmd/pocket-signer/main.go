@@ -14,10 +14,10 @@ import (
 	"syscall"
 	"time"
 
-	"pocketsigner.org/internal/agent"
-	"pocketsigner.org/internal/crypto"
-	"pocketsigner.org/internal/state"
-	"pocketsigner.org/internal/transport"
+	"github.com/transpire-dev/pocket-signer/internal/agent"
+	"github.com/transpire-dev/pocket-signer/internal/crypto"
+	"github.com/transpire-dev/pocket-signer/internal/state"
+	"github.com/transpire-dev/pocket-signer/internal/transport"
 )
 
 func main() {
