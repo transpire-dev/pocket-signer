@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -19,6 +20,37 @@ import (
 	"github.com/transpire-dev/pocket-signer/internal/state"
 	"github.com/transpire-dev/pocket-signer/internal/transport"
 )
+
+// version is overridden at build time with -ldflags "-X main.version=vX.Y.Z".
+var version = "dev"
+
+func resolvedVersion() string {
+	if v := strings.TrimSpace(version); v != "" && v != "dev" {
+		return v
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		if v := strings.TrimSpace(info.Main.Version); v != "" && v != "(devel)" {
+			return v
+		}
+	}
+	return "dev"
+}
+
+func cmdVersion(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("version", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: pocket-signer version\n\nPrint the Pocket Signer version and exit.")
+	}
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("version: unexpected arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	fmt.Fprintf(stdout, "pocket-signer %s\n", resolvedVersion())
+	return nil
+}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -42,6 +74,7 @@ SSH agent daemon and CLI for Pocket Signer (macOS and Linux).
 
 Global flags:
   --config-dir DIR     Config/state directory (default ~/.config/pocket-signer or $POCKET_SIGNER_CONFIG_DIR)
+  --version            Print version and exit
 
 Commands:
   agent [--config-dir DIR] [--socket PATH] [--control-socket PATH] [--derp-map-url URL] [--host-name NAME]
@@ -55,13 +88,15 @@ Commands:
                        Configure wake-up push notifications for a device
   keys                 List cached phone public keys and loaded ephemeral certs
   status               Show daemon status and redacted signing listener address
-  push test <id>       Send a test wake-up push notification to a paired device`)
+  push test <id>       Send a test wake-up push notification to a paired device
+  version              Print version and exit`)
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("pocket-signer", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	configDir := fs.String("config-dir", defaultConfigDir(), "config/state directory")
+	showVersion := fs.Bool("version", false, "print version and exit")
 	fs.Usage = func() { usage(stderr) }
 
 	if err := fs.Parse(args); err != nil {
@@ -71,6 +106,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	rest := fs.Args()
+	if *showVersion {
+		if len(rest) > 0 {
+			fmt.Fprintf(stderr, "pocket-signer: unexpected arguments with --version: %s\n", strings.Join(rest, " "))
+			return 2
+		}
+		fmt.Fprintf(stdout, "pocket-signer %s\n", resolvedVersion())
+		return 0
+	}
 	if len(rest) == 0 {
 		usage(stderr)
 		return 2
@@ -84,6 +127,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
+	case "version":
+		err = cmdVersion(cmdArgs, stdout, stderr)
 	case "agent":
 		err = cmdAgent(*configDir, cmdArgs, stdout, stderr)
 	case "pair":

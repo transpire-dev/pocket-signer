@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -88,5 +89,86 @@ func TestResolveAgentSocketPrefersLocalSocketOverAmbientEnv(t *testing.T) {
 	}
 	if gotEnv != "/tmp/secretive-ambient.sock" {
 		t.Fatalf("resolveAgentSocket(emptyDir) = %q, want ambient SSH_AUTH_SOCK", gotEnv)
+	}
+}
+
+func TestVersionCommandAndFlag(t *testing.T) {
+	for _, args := range [][]string{
+		{"version"},
+		{"--version"},
+		{"-version"},
+		{"--config-dir", "/tmp", "--version"},
+		{"--config-dir", "/tmp", "version"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := run(args, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("run(%v) exit code = %d, want 0 (stderr=%q)", args, code, stderr.String())
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("run(%v) unexpected stderr: %q", args, stderr.String())
+		}
+		got := strings.TrimSpace(stdout.String())
+		if !strings.HasPrefix(got, "pocket-signer ") || len(strings.Fields(got)) < 2 {
+			t.Fatalf("run(%v) stdout = %q, want 'pocket-signer <version>'", args, got)
+		}
+	}
+
+	orig := version
+	t.Cleanup(func() { version = orig })
+
+	version = "v0.1.0"
+	for _, args := range [][]string{{"version"}, {"--version"}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(args, &stdout, &stderr); code != 0 {
+			t.Fatalf("run(%v) exit code = %d, want 0 (stderr=%q)", args, code, stderr.String())
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("run(%v) unexpected stderr: %q", args, stderr.String())
+		}
+		if got := strings.TrimSpace(stdout.String()); got != "pocket-signer v0.1.0" {
+			t.Fatalf("run(%v) stdout = %q, want %q", args, got, "pocket-signer v0.1.0")
+		}
+	}
+
+	// Empty or whitespace version falls back cleanly.
+	version = "   "
+	{
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"version"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("run([version]) with blank version exit code = %d, want 0", code)
+		}
+		got := strings.TrimSpace(stdout.String())
+		if !strings.HasPrefix(got, "pocket-signer ") || len(strings.Fields(got)) < 2 {
+			t.Fatalf("run([version]) with blank version stdout = %q, want non-empty fallback", got)
+		}
+	}
+
+	// version --help exits 0 with help output.
+	{
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"version", "--help"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("run([version --help]) exit code = %d, want 0", code)
+		}
+		if !strings.Contains(stderr.String(), "Usage:") {
+			t.Fatalf("run([version --help]) stderr = %q, want Usage text", stderr.String())
+		}
+	}
+
+	// Unexpected arguments or unknown flags must be rejected.
+	for _, badArgs := range [][]string{
+		{"version", "extra"},
+		{"version", "--bogus"},
+		{"--version", "extra"},
+		{"--version", "agent"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := run(badArgs, &stdout, &stderr)
+		if code == 0 {
+			t.Fatalf("run(%v) succeeded (stdout=%q), want non-zero exit", badArgs, stdout.String())
+		}
+		if stderr.Len() == 0 {
+			t.Fatalf("run(%v) wrote nothing to stderr, want error message", badArgs)
+		}
 	}
 }
