@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Copyright 2026 Gavin Carothers. SPDX-License-Identifier: Apache-2.0 -->
+  <!-- Modular-lattice key geometry (Apple Icon Composer vector layer). -->
+  <g fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Inner modular lattice struts -->
+    <g stroke-width="20">
+      <!-- Inner square core -->
+      <rect x="416" y="268" width="152" height="152"/>
+      <!-- Corner radial struts to bow octagon vertices -->
+      <line x1="416" y1="268" x2="380" y2="152"/>
+      <line x1="416" y1="268" x2="300" y2="232"/>
+      <line x1="568" y1="268" x2="604" y2="152"/>
+      <line x1="568" y1="268" x2="684" y2="232"/>
+      <line x1="568" y1="420" x2="604" y2="536"/>
+      <line x1="568" y1="420" x2="684" y2="456"/>
+      <line x1="416" y1="420" x2="380" y2="536"/>
+      <line x1="416" y1="420" x2="300" y2="456"/>
+      <!-- Cardinal diamond truss around inner square -->
+      <polyline points="380,152 492,198 604,152"/>
+      <polyline points="416,268 492,198 568,268"/>
+      <polyline points="684,232 638,344 684,456"/>
+      <polyline points="568,268 638,344 568,420"/>
+      <polyline points="604,536 492,490 380,536"/>
+      <polyline points="568,420 492,490 416,420"/>
+      <polyline points="300,456 346,344 300,232"/>
+      <polyline points="416,420 346,344 416,268"/>
+      <!-- Shaft vertical center spine + symmetric X-truss -->
+      <line x1="492" y1="490" x2="492" y2="876"/>
+      <polyline points="434,536 492,608 550,536"/>
+      <line x1="434" y1="608" x2="550" y2="608"/>
+      <polyline points="434,608 492,760 550,608"/>
+      <line x1="434" y1="760" x2="550" y2="760"/>
+      <polyline points="434,824 492,760 550,824"/>
+    </g>
+    <!-- Bold outer key silhouette + rectangular teeth -->
+    <g stroke-width="28">
+      <polygon points="434,536 380,536 300,456 300,232 380,152 604,152 684,232 684,456 604,536 550,536 550,824 492,876 434,824"/>
+      <polyline points="550,668 656,668 656,718 550,718"/>
+      <polyline points="550,758 656,758 656,808 550,808"/>
+    </g>
+  </g>
+</svg>

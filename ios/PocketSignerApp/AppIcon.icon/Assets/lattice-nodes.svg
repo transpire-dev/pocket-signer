@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Copyright 2026 Gavin Carothers. SPDX-License-Identifier: Apache-2.0 -->
+  <!-- Modular-lattice nodes layer (circles + cardinal diamonds). -->
+  <g fill="#FFFFFF">
+    <!-- Inner square & shaft circular nodes -->
+    <circle cx="416" cy="268" r="24"/>
+    <circle cx="568" cy="268" r="24"/>
+    <circle cx="568" cy="420" r="24"/>
+    <circle cx="416" cy="420" r="24"/>
+    <circle cx="492" cy="608" r="24"/>
+    <circle cx="492" cy="760" r="24"/>
+    <!-- Cardinal diamond nodes -->
+    <polygon points="492,168 522,198 492,228 462,198"/>
+    <polygon points="638,314 668,344 638,374 608,344"/>
+    <polygon points="492,460 522,490 492,520 462,490"/>
+    <polygon points="346,314 376,344 346,374 316,344"/>
+  </g>
+</svg>
