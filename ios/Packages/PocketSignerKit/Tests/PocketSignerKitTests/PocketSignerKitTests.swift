@@ -1170,6 +1170,72 @@ final class PocketSignerKitTests: XCTestCase {
         XCTAssertEqual(Set(syncedAfterRename), Set([mac1.id, mac2.id]), "renameKey must sync all paired Macs")
     }
 
+    func testPairedMacDecodesSyncedKeyCountAndLegacyJSONWithoutSyncMetadata() throws {
+        let decoder = PocketSignerJSON.makeDecoder()
+        let withSyncJSON = """
+        {
+          "id": "mac-1",
+          "name": "Gavin MBP",
+          "signing_addr": "tcpGFw...",
+          "paired_at": "2026-12-31T18:35:15.123456Z",
+          "synced_key_count": 3,
+          "last_synced_at": "2026-12-31T18:36:22.987654Z"
+        }
+        """
+        let mac = try decoder.decode(PairedMac.self, from: Data(withSyncJSON.utf8))
+        XCTAssertEqual(mac.syncedKeyCount, 3)
+        XCTAssertNotNil(mac.lastSyncedAt)
+
+        let legacyJSON = """
+        {
+          "id": "mac-legacy",
+          "name": "Older Mac",
+          "signing_addr": "tcpGFw...",
+          "paired_at": "2026-12-31T17:00:00Z"
+        }
+        """
+        let legacy = try decoder.decode(PairedMac.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(legacy.syncedKeyCount)
+        XCTAssertNil(legacy.lastSyncedAt)
+    }
+
+    @MainActor
+    func testAppStateRefreshesMacSyncedKeyCountOnPairSyncGenerateAndDelete() async throws {
+        let bridge = InMemoryCoreBridge()
+        let vault = InMemoryKeyVault()
+        let backendStore = InMemoryKeyBackendStore()
+        let signer = SwiftNativeSigner(preferSecureEnclave: false)
+        let state = AppState(
+            core: bridge,
+            vault: vault,
+            backendStore: backendStore,
+            nativeSigner: signer
+        )
+
+        await state.generateKey(algorithm: .p384, label: "Key One")
+        await state.pair(
+            uriString: "pocketsigner://pair?v=1&addr=nodekey:mac1&token=\(validToken)&name=GavinMBP",
+            deviceName: "iPhone"
+        )
+        XCTAssertEqual(state.macs.first?.syncedKeyCount, 1)
+        XCTAssertNotNil(state.macs.first?.lastSyncedAt)
+
+        // Generating a second key auto-syncs and updates macs.syncedKeyCount to 2.
+        await state.generateKey(algorithm: .mldsa87P384, label: "Key Two")
+        XCTAssertEqual(state.macs.first?.syncedKeyCount, 2)
+
+        // Deleting a key auto-syncs and updates macs.syncedKeyCount back to 1.
+        let secondKey = try XCTUnwrap(state.keys.last)
+        await state.deleteKey(secondKey)
+        XCTAssertEqual(state.macs.first?.syncedKeyCount, 1)
+
+        // Explicit syncKeys refreshes macs from core.
+        let macID = try XCTUnwrap(state.macs.first?.id)
+        await state.syncKeys(macID: macID)
+        XCTAssertEqual(state.macs.first?.syncedKeyCount, 1)
+        XCTAssertNotNil(state.macs.first?.lastSyncedAt)
+    }
+
     private func makePending(
         reqID: String,
         key: PublicKeyInfo,
@@ -1393,11 +1459,14 @@ actor InMemoryCoreBridge: PocketSignerCoreProtocol {
 
     func pair(uri: String, deviceName: String, apnsToken: String?) async throws -> PairedMac {
         let parsed = try PairingURI.parse(uri)
+        let now = Date()
         let mac = PairedMac(
             id: "mac-\(macs.count + 1)",
             name: parsed.name.isEmpty ? "Mac" : parsed.name,
             signingAddr: parsed.addr,
-            pairedAt: Date()
+            pairedAt: now,
+            syncedKeyCount: keys.count,
+            lastSyncedAt: now
         )
         macs.append(mac)
         return mac
@@ -1414,6 +1483,17 @@ actor InMemoryCoreBridge: PocketSignerCoreProtocol {
 
     func syncKeys(macID: String, apnsToken: String?) async throws {
         syncedMacIDs.append(macID)
+        if let idx = macs.firstIndex(where: { $0.id == macID }) {
+            let old = macs[idx]
+            macs[idx] = PairedMac(
+                id: old.id,
+                name: old.name,
+                signingAddr: old.signingAddr,
+                pairedAt: old.pairedAt,
+                syncedKeyCount: keys.count,
+                lastSyncedAt: Date()
+            )
+        }
     }
 
     func pollPending(macID: String, waitSeconds: Int) async throws -> [PendingView] {

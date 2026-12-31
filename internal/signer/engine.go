@@ -368,11 +368,16 @@ func (e *Engine) Pair(ctx context.Context, uriStr string, deviceName string, apn
 	if name == "" {
 		name = uri.Name
 	}
+	now := e.clock().UTC()
+	syncedCount := len(keys)
+	syncedAt := now
 	paired := PairedMac{
-		ID:          resp.MacID,
-		Name:        name,
-		SigningAddr: resp.SigningAddr,
-		PairedAt:    e.clock().UTC(),
+		ID:             resp.MacID,
+		Name:           name,
+		SigningAddr:    resp.SigningAddr,
+		PairedAt:       now,
+		SyncedKeyCount: &syncedCount,
+		LastSyncedAt:   &syncedAt,
 	}
 
 	e.mu.Lock()
@@ -397,7 +402,7 @@ func (e *Engine) Pair(ctx context.Context, uriStr string, deviceName string, apn
 		e.state.Macs = prev
 		return PairedMac{}, err
 	}
-	return paired, nil
+	return clonePairedMac(paired), nil
 }
 
 // ListMacs returns a copy of all paired Macs.
@@ -405,7 +410,9 @@ func (e *Engine) ListMacs() ([]PairedMac, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	out := make([]PairedMac, len(e.state.Macs))
-	copy(out, e.state.Macs)
+	for i, m := range e.state.Macs {
+		out[i] = clonePairedMac(m)
+	}
 	return out, nil
 }
 
@@ -459,7 +466,38 @@ func (e *Engine) SyncKeys(ctx context.Context, macID string, apnsToken string) e
 		APNsDeviceToken: apnsToken,
 	}
 	var resp protocol.SyncKeysResponse
-	return e.roundTrip(ctx, mac.SigningAddr, protocol.SigningPort, req, protocol.TypeSyncKeysResponse, &resp)
+	if err := e.roundTrip(ctx, mac.SigningAddr, protocol.SigningPort, req, protocol.TypeSyncKeysResponse, &resp); err != nil {
+		return err
+	}
+
+	syncedCount := resp.Count
+	if syncedCount < 0 {
+		syncedCount = len(keys)
+	}
+	syncedAt := e.clock().UTC()
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	idx := -1
+	for i := range e.state.Macs {
+		if e.state.Macs[i].ID == macID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil
+	}
+	prev := e.state.Macs[idx]
+	updated := clonePairedMac(prev)
+	updated.SyncedKeyCount = &syncedCount
+	updated.LastSyncedAt = &syncedAt
+	e.state.Macs[idx] = updated
+	if err := saveState(e.statePath(), e.state); err != nil {
+		e.state.Macs[idx] = prev
+		return err
+	}
+	return nil
 }
 
 // PollPending long-polls macID for pending signing challenges, runs inspect.Inspect

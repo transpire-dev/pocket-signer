@@ -1189,3 +1189,73 @@ func TestRenameKeyValidationPersistenceRollbackAndSync(t *testing.T) {
 		}
 	}
 }
+
+func TestEnginePairAndSyncKeysTrackSyncedKeyCountAndTimestamp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	mac := startTestMac(t)
+	phoneDir := filepath.Join(t.TempDir(), "phone")
+	vault, err := signer.NewFileKeyVault(filepath.Join(phoneDir, "keys"))
+	if err != nil {
+		t.Fatalf("NewFileKeyVault: %v", err)
+	}
+	eng, err := signer.NewEngine(phoneDir, vault, func(nk key.NodePrivate) (transport.Dialer, error) {
+		return mac.net.Dialer(nk), nil
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	// Generate 1 key before pairing.
+	if _, err := eng.GenerateKey(crypto.AlgoP384, "Key One"); err != nil {
+		t.Fatalf("GenerateKey 1: %v", err)
+	}
+
+	paired := pairPhone(t, ctx, mac, eng, "iPhone", "")
+	if paired.SyncedKeyCount == nil || *paired.SyncedKeyCount != 1 {
+		t.Fatalf("paired.SyncedKeyCount = %v, want 1", paired.SyncedKeyCount)
+	}
+	if paired.LastSyncedAt == nil || paired.LastSyncedAt.IsZero() {
+		t.Fatalf("paired.LastSyncedAt = %v, want non-zero timestamp", paired.LastSyncedAt)
+	}
+	firstSync := *paired.LastSyncedAt
+
+	// Generate a second key, sync, and verify count updates to 2 and persists across reload.
+	if _, err := eng.GenerateKey(crypto.AlgoMLDSA87P384, "Key Two"); err != nil {
+		t.Fatalf("GenerateKey 2: %v", err)
+	}
+	if err := eng.SyncKeys(ctx, paired.ID, ""); err != nil {
+		t.Fatalf("SyncKeys: %v", err)
+	}
+
+	macs, err := eng.ListMacs()
+	if err != nil || len(macs) != 1 {
+		t.Fatalf("ListMacs = %+v, %v; want 1 mac", macs, err)
+	}
+	if macs[0].SyncedKeyCount == nil || *macs[0].SyncedKeyCount != 2 {
+		t.Fatalf("SyncedKeyCount after sync = %v, want 2", macs[0].SyncedKeyCount)
+	}
+	if macs[0].LastSyncedAt == nil || macs[0].LastSyncedAt.Before(firstSync) {
+		t.Fatalf("LastSyncedAt = %v, want >= %v", macs[0].LastSyncedAt, firstSync)
+	}
+
+	// Mutating returned pointer must not mutate Engine state.
+	*macs[0].SyncedKeyCount = 999
+	macsAgain, err := eng.ListMacs()
+	if err != nil || len(macsAgain) != 1 || macsAgain[0].SyncedKeyCount == nil || *macsAgain[0].SyncedKeyCount != 2 {
+		t.Fatalf("ListMacs mutated via returned pointer: %+v", macsAgain)
+	}
+
+	// Persists across reload.
+	eng2, err := signer.NewEngine(phoneDir, vault, func(nk key.NodePrivate) (transport.Dialer, error) {
+		return mac.net.Dialer(nk), nil
+	})
+	if err != nil {
+		t.Fatalf("reopen engine: %v", err)
+	}
+	reloaded, err := eng2.ListMacs()
+	if err != nil || len(reloaded) != 1 || reloaded[0].SyncedKeyCount == nil || *reloaded[0].SyncedKeyCount != 2 || reloaded[0].LastSyncedAt == nil {
+		t.Fatalf("reloaded ListMacs = %+v, %v; want SyncedKeyCount=2 with LastSyncedAt", reloaded, err)
+	}
+}

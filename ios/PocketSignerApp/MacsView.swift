@@ -44,6 +44,12 @@ struct MacsView: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
 
+                                MacSyncStatusLabel(
+                                    syncedKeyCount: mac.syncedKeyCount,
+                                    localKeyCount: appState.keys.count,
+                                    lastSyncedAt: mac.lastSyncedAt
+                                )
+
                                 HStack(spacing: 10) {
                                     Button {
                                         Task { await appState.syncKeys(macID: mac.id) }
@@ -179,5 +185,34 @@ private struct PairMacSheet: View {
                 }
             }
         }
+    }
+}
+
+private struct MacSyncStatusLabel: View {
+    let syncedKeyCount: Int?
+    let localKeyCount: Int
+    let lastSyncedAt: Date?
+
+    var body: some View {
+        let state = displayState
+        Label(state.text, systemImage: state.symbol)
+            .font(.caption)
+            .foregroundStyle(state.color)
+    }
+
+    private var displayState: (text: String, symbol: String, color: Color) {
+        guard let syncedKeyCount else {
+            return ("Sync status unknown", "arrow.triangle.2.circlepath", .secondary)
+        }
+        let unit = syncedKeyCount == 1 ? "key" : "keys"
+        let timeSuffix = lastSyncedAt.map { " · \($0.formatted(date: .omitted, time: .shortened))" } ?? ""
+        if syncedKeyCount == localKeyCount {
+            return ("\(syncedKeyCount) \(unit) synced\(timeSuffix)", "checkmark.circle.fill", .secondary)
+        }
+        if syncedKeyCount < localKeyCount {
+            let localUnit = localKeyCount == 1 ? "key" : "keys"
+            return ("\(syncedKeyCount) of \(localKeyCount) \(localUnit) synced", "exclamationmark.triangle.fill", .orange)
+        }
+        return ("\(syncedKeyCount) synced · \(localKeyCount) on device", "exclamationmark.triangle.fill", .orange)
     }
 }

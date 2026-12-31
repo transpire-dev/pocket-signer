@@ -19,10 +19,24 @@ const (
 
 // PairedMac describes a Mac agent paired with this phone signer.
 type PairedMac struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	SigningAddr string    `json:"signing_addr"`
-	PairedAt    time.Time `json:"paired_at"`
+	ID             string     `json:"id"`
+	Name           string     `json:"name"`
+	SigningAddr    string     `json:"signing_addr"`
+	PairedAt       time.Time  `json:"paired_at"`
+	SyncedKeyCount *int       `json:"synced_key_count,omitempty"`
+	LastSyncedAt   *time.Time `json:"last_synced_at,omitempty"`
+}
+
+func clonePairedMac(m PairedMac) PairedMac {
+	if m.SyncedKeyCount != nil {
+		c := *m.SyncedKeyCount
+		m.SyncedKeyCount = &c
+	}
+	if m.LastSyncedAt != nil {
+		t := *m.LastSyncedAt
+		m.LastSyncedAt = &t
+	}
+	return m
 }
 
 type phoneState struct {

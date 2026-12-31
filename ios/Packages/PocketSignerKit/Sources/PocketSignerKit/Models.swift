@@ -142,12 +142,23 @@ public struct PairedMac: Codable, Sendable, Equatable, Identifiable {
     public let name: String
     public let signingAddr: String
     public let pairedAt: Date
+    public let syncedKeyCount: Int?
+    public let lastSyncedAt: Date?
 
-    public init(id: String, name: String, signingAddr: String, pairedAt: Date) {
+    public init(
+        id: String,
+        name: String,
+        signingAddr: String,
+        pairedAt: Date,
+        syncedKeyCount: Int? = nil,
+        lastSyncedAt: Date? = nil
+    ) {
         self.id = id
         self.name = name
         self.signingAddr = signingAddr
         self.pairedAt = pairedAt
+        self.syncedKeyCount = syncedKeyCount
+        self.lastSyncedAt = lastSyncedAt
     }
 
     enum CodingKeys: String, CodingKey {
@@ -155,6 +166,8 @@ public struct PairedMac: Codable, Sendable, Equatable, Identifiable {
         case name
         case signingAddr = "signing_addr"
         case pairedAt = "paired_at"
+        case syncedKeyCount = "synced_key_count"
+        case lastSyncedAt = "last_synced_at"
     }
 }
 

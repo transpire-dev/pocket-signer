@@ -182,6 +182,9 @@ public final class AppState {
             for mac in macs {
                 try? await core.syncKeys(macID: mac.id, apnsToken: apnsDeviceToken)
             }
+            if !macs.isEmpty, let updatedMacs = try? await core.listMacs() {
+                macs = updatedMacs
+            }
         } catch {
             lastError = error.localizedDescription
         }
@@ -212,6 +215,9 @@ public final class AppState {
             for mac in macs {
                 try? await core.syncKeys(macID: mac.id, apnsToken: apnsDeviceToken)
             }
+            if !macs.isEmpty, let updatedMacs = try? await core.listMacs() {
+                macs = updatedMacs
+            }
         } catch {
             lastError = error.localizedDescription
         }
@@ -240,6 +246,9 @@ public final class AppState {
             // Best-effort sync to all paired Macs so ssh-add -l / pocket-signer keys reflect the new label.
             for mac in macs {
                 try? await core.syncKeys(macID: mac.id, apnsToken: apnsDeviceToken)
+            }
+            if !macs.isEmpty, let updatedMacs = try? await core.listMacs() {
+                macs = updatedMacs
             }
         } catch {
             lastError = error.localizedDescription
@@ -305,6 +314,7 @@ public final class AppState {
 
         do {
             try await core.syncKeys(macID: targetID, apnsToken: apnsDeviceToken)
+            macs = try await core.listMacs()
             statusMessage = "Synced \(keys.count) key(s) to Mac."
             lastError = nil
         } catch {
@@ -520,6 +530,9 @@ public final class AppState {
         apnsStatusMessage = "Registered for APNs wake-up alerts."
         for mac in macs {
             try? await core.syncKeys(macID: mac.id, apnsToken: tokenHex)
+        }
+        if !macs.isEmpty, let updatedMacs = try? await core.listMacs() {
+            macs = updatedMacs
         }
     }
 
