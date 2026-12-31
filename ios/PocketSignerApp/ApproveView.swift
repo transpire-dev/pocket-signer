@@ -97,15 +97,18 @@ struct ApproveView: View {
                 Text("Mac:")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Picker("Mac", selection: $appState.selectedMacID) {
+                Picker("Mac", selection: Binding(
+                    get: { appState.selectedMacID },
+                    set: { newID in
+                        guard let newID, newID != appState.selectedMacID else { return }
+                        Task { await appState.selectMac(newID) }
+                    }
+                )) {
                     ForEach(appState.macs) { mac in
                         Text(mac.name).tag(Optional(mac.id))
                     }
                 }
                 .pickerStyle(.menu)
-                .onChange(of: appState.selectedMacID) { _, _ in
-                    Task { await appState.refreshPending(waitSeconds: 0) }
-                }
                 Spacer()
             }
         } else if let mac = appState.selectedMac {

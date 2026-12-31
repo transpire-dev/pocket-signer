@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	sshagent "golang.org/x/crypto/ssh/agent"
 	"tailscale.com/types/key"
 
@@ -571,7 +572,7 @@ func (d *Daemon) syncSigningListener() (string, error) {
 			_ = d.signingListener.Close()
 			d.signingListener = nil
 		}
-		return "", nil
+		return "", errors.New("agent: daemon is not running")
 	}
 
 	active, err := d.store.ActiveDevices()
@@ -592,6 +593,13 @@ func (d *Daemon) syncSigningListener() (string, error) {
 		l, err := d.listenSigning(runCtx, allowed, d.handleSigningConn)
 		if err != nil {
 			return "", err
+		}
+		d.mu.Lock()
+		closedNow := d.closed
+		d.mu.Unlock()
+		if closedNow {
+			_ = l.Close()
+			return "", errors.New("agent: daemon is not running")
 		}
 		d.signingListener = l
 		return l.Addr(), nil
@@ -940,15 +948,26 @@ func (d *Daemon) handlePairingConn(sess *pairSession, conn *transport.PeerConn) 
 		EnrolledAt: d.clock().UTC(),
 	}
 
-	if err := d.store.UpsertDevice(dev); err != nil {
-		_ = writeProtocolError(conn, "internal_error", fmt.Sprintf("persist device: %v", err))
+	prevDev, err := d.store.UpsertDeviceWithPrev(dev)
+	if err != nil {
+		code := "internal_error"
+		if errors.Is(err, state.ErrKeyAlreadyRegistered) {
+			code = "invalid_key"
+		}
+		_ = writeProtocolError(conn, code, fmt.Sprintf("persist device: %v", err))
 		sess.finish(nil, err)
 		return
 	}
 
 	// Ensure signing listener is started and allows the new peer BEFORE sending PairResponse.
 	signingAddr, err := d.syncSigningListener()
+	if err == nil && signingAddr == "" {
+		err = errors.New("agent: signing listener unavailable")
+	}
 	if err != nil {
+		if rbErr := d.store.RestoreDevice(dev.ID, prevDev); rbErr != nil {
+			d.logf("failed to roll back device %s after signing listener error: %v", dev.ID, rbErr)
+		}
 		_ = writeProtocolError(conn, "internal_error", fmt.Sprintf("start signing listener: %v", err))
 		sess.finish(nil, err)
 		return
@@ -1026,6 +1045,14 @@ func validatePublicKeys(keys []protocol.PublicKeyInfo) ([]protocol.PublicKeyInfo
 		algo, fp, err := crypto.ParsePublicKeyBlob(k.PublicKeyBlob)
 		if err != nil {
 			return nil, fmt.Errorf("key[%d]: %w", i, err)
+		}
+		if crypto.IsCertAlgorithm(algo) {
+			return nil, fmt.Errorf("key[%d]: certificate blobs are not allowed as device keys (%q)", i, algo)
+		}
+		if pub, err := ssh.ParsePublicKey(k.PublicKeyBlob); err == nil {
+			if _, isCert := pub.(*ssh.Certificate); isCert {
+				return nil, fmt.Errorf("key[%d]: certificate blobs are not allowed as device keys (%q)", i, algo)
+			}
 		}
 		if k.Algorithm != "" && k.Algorithm != algo {
 			return nil, fmt.Errorf("key[%d]: algorithm %q does not match blob type %q", i, k.Algorithm, algo)

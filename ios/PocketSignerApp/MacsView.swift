@@ -56,10 +56,11 @@ struct MacsView: View {
 
                                     if mac.id != appState.selectedMacID {
                                         Button("Select") {
-                                            appState.selectedMacID = mac.id
+                                            Task { await appState.selectMac(mac.id) }
                                         }
                                         .font(.caption)
                                         .buttonStyle(.bordered)
+                                        .disabled(appState.isBusy)
                                     }
                                 }
                                 .padding(.top, 2)

@@ -61,6 +61,12 @@ var certAlgoToKeyAlgo = map[string]string{
 	AlgoMLDSA87P384Cert:     AlgoMLDSA87P384,
 }
 
+// IsCertAlgorithm reports whether algo is a known SSH certificate algorithm.
+func IsCertAlgorithm(algo string) bool {
+	_, ok := certAlgoToKeyAlgo[algo]
+	return ok
+}
+
 func keyAlgoToCertAlgo(keyAlgo string) (string, error) {
 	switch keyAlgo {
 	case AlgoP384:

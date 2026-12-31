@@ -24,6 +24,7 @@ public final class AppState {
     private let backendStore: KeyBackendStoreProtocol
     private let nativeSigner: SwiftNativeSigner
     private let onGoEnvelopeZeroized: (@Sendable (Bool) -> Void)?
+    private var pendingMacIDs: [String: String] = [:]
 
     public init(
         core: PocketSignerCoreProtocol,
@@ -145,6 +146,11 @@ public final class AppState {
             keys = try await core.listKeys()
             statusMessage = "Deleted key '\(key.label)'."
             lastError = nil
+
+            // Best-effort sync to all paired Macs after deleting a key.
+            for mac in macs {
+                try? await core.syncKeys(macID: mac.id, apnsToken: apnsDeviceToken)
+            }
         } catch {
             lastError = error.localizedDescription
         }
@@ -162,7 +168,10 @@ public final class AppState {
                 apnsToken: apnsDeviceToken
             )
             macs = try await core.listMacs()
-            selectedMacID = paired.id
+            if selectedMacID != paired.id {
+                selectedMacID = paired.id
+                pendingRequests = []
+            }
             pendingPairingURI = nil
             statusMessage = "Paired with \(paired.name)."
             lastError = nil
@@ -178,6 +187,7 @@ public final class AppState {
         do {
             try await core.unpairMac(macID: mac.id)
             macs = try await core.listMacs()
+            pendingMacIDs = pendingMacIDs.filter { $0.value != mac.id }
             if selectedMacID == mac.id {
                 selectedMacID = macs.first?.id
                 pendingRequests = []
@@ -187,6 +197,12 @@ public final class AppState {
         } catch {
             lastError = error.localizedDescription
         }
+    }
+
+    public func selectMac(_ macID: String) async {
+        selectedMacID = macID
+        pendingRequests = []
+        await refreshPending(waitSeconds: 0)
     }
 
     public func syncKeys(macID: String? = nil) async {
@@ -209,13 +225,17 @@ public final class AppState {
     public func refreshPending(waitSeconds: Int = 0) async {
         guard let targetID = selectedMac?.id else {
             pendingRequests = []
+            pendingMacIDs = [:]
             return
         }
         isBusy = true
         defer { isBusy = false }
 
         do {
-            pendingRequests = try await core.pollPending(macID: targetID, waitSeconds: waitSeconds)
+            let polled = try await core.pollPending(macID: targetID, waitSeconds: waitSeconds)
+            guard selectedMac?.id == targetID else { return }
+            pendingRequests = polled
+            updatePendingMacIDs(for: targetID, items: polled)
             lastError = nil
         } catch {
             lastError = error.localizedDescription
@@ -223,25 +243,49 @@ public final class AppState {
     }
 
     public func approve(pending: PendingView) async {
-        guard let macID = selectedMac?.id else {
+        let reqID = pending.challenge.requestID
+        guard let macID = pendingMacIDs[reqID] ?? selectedMac?.id else {
             lastError = "No paired Mac selected."
             return
         }
+
+        // Resolve the authoritative local key metadata by fingerprint BEFORE touching
+        // Face ID, Keychain, or the Go bridge. Never trust pending.challenge.algorithm.
+        guard let localKey = keys.first(where: { $0.fingerprint == pending.challenge.keyFingerprint }) else {
+            lastError = KeyVaultError.keyNotFound(pending.challenge.keyFingerprint).localizedDescription
+            return
+        }
+        guard localKey.algorithm == pending.challenge.algorithm else {
+            lastError = PocketSignerCoreError.invalidData(
+                "Challenge algorithm '\(pending.challenge.algorithm)' does not match local key '\(localKey.label)' algorithm '\(localKey.algorithm)'."
+            ).localizedDescription
+            return
+        }
+        if let pendingKeyID = pending.keyID, !pendingKeyID.isEmpty, pendingKeyID != localKey.id {
+            lastError = PocketSignerCoreError.invalidData(
+                "Challenge key ID '\(pendingKeyID)' does not match local key ID '\(localKey.id)'."
+            ).localizedDescription
+            return
+        }
+
         isBusy = true
         defer { isBusy = false }
 
-        let reqID = pending.challenge.requestID
         let prompt = "Approve: \(pending.summary.title)"
-        let algo = KeyAlgorithm(rawValue: pending.challenge.algorithm)
 
         do {
-            if let algo, algo.isSwiftNative {
+            if localKey.knownAlgorithm?.isSwiftNative == true {
                 let prep = try await core.prepareSwiftSign(macID: macID, reqID: reqID)
+                guard prep.keyID == localKey.id, prep.algorithm == localKey.algorithm else {
+                    throw PocketSignerCoreError.invalidData(
+                        "Prepared signing metadata (\(prep.keyID), \(prep.algorithm)) does not match local key (\(localKey.id), \(localKey.algorithm))."
+                    )
+                }
                 let authContext = AuthContextHandle(reason: prompt)
                 let signer = self.nativeSigner
 
                 let submission: SwiftSignatureSubmission = try await vault.withZeroizedSecret(
-                    keyID: prep.keyID,
+                    keyID: localKey.id,
                     prompt: prompt,
                     authContext: authContext
                 ) { storedMaterial in
@@ -258,11 +302,8 @@ public final class AppState {
                     submission: submission
                 )
             } else {
-                guard let keyID = pending.keyID, !keyID.isEmpty else {
-                    throw KeyVaultError.keyNotFound(pending.challenge.keyFingerprint)
-                }
                 var envelope = try await vault.loadSecret(
-                    keyID: keyID,
+                    keyID: localKey.id,
                     prompt: prompt,
                     authContext: nil
                 )
@@ -274,12 +315,13 @@ public final class AppState {
                 try await core.approveWithKey(
                     macID: macID,
                     reqID: reqID,
-                    keyID: keyID,
+                    keyID: localKey.id,
                     privateEnvelope: envelope
                 )
             }
 
             pendingRequests.removeAll { $0.challenge.requestID == reqID }
+            pendingMacIDs.removeValue(forKey: reqID)
             if highlightedRequestID == reqID {
                 highlightedRequestID = nil
             }
@@ -291,17 +333,18 @@ public final class AppState {
     }
 
     public func reject(pending: PendingView, reason: String = "Rejected on iPhone") async {
-        guard let macID = selectedMac?.id else {
+        let reqID = pending.challenge.requestID
+        guard let macID = pendingMacIDs[reqID] ?? selectedMac?.id else {
             lastError = "No paired Mac selected."
             return
         }
         isBusy = true
         defer { isBusy = false }
 
-        let reqID = pending.challenge.requestID
         do {
             try await core.reject(macID: macID, reqID: reqID, reason: reason)
             pendingRequests.removeAll { $0.challenge.requestID == reqID }
+            pendingMacIDs.removeValue(forKey: reqID)
             if highlightedRequestID == reqID {
                 highlightedRequestID = nil
             }
@@ -315,18 +358,61 @@ public final class AppState {
     public func handleDeepLink(url: URL) async {
         do {
             let link = try DeepLink.parse(url)
+            lastError = nil
             switch link {
             case .approve(let requestID):
                 selectedTab = .approve
                 highlightedRequestID = requestID
-                await refreshPending(waitSeconds: 0)
+                await refreshPendingForDeepLink(requestID: requestID)
             case .pair(let uri):
                 selectedTab = .macs
                 pendingPairingURI = uri
             }
-            lastError = nil
         } catch {
             lastError = error.localizedDescription
+        }
+    }
+
+    private func refreshPendingForDeepLink(requestID: String) async {
+        guard !macs.isEmpty else {
+            pendingRequests = []
+            pendingMacIDs = [:]
+            return
+        }
+        let initialMacID = selectedMac?.id
+        if initialMacID != nil {
+            await refreshPending(waitSeconds: 0)
+            if pendingRequests.contains(where: { $0.challenge.requestID == requestID }) {
+                return
+            }
+        }
+
+        isBusy = true
+        defer { isBusy = false }
+
+        for mac in macs where mac.id != initialMacID {
+            do {
+                let polled = try await core.pollPending(macID: mac.id, waitSeconds: 0)
+                if polled.contains(where: { $0.challenge.requestID == requestID }) {
+                    selectedMacID = mac.id
+                    pendingRequests = polled
+                    updatePendingMacIDs(for: mac.id, items: polled)
+                    lastError = nil
+                    return
+                }
+            } catch {
+                continue
+            }
+        }
+    }
+
+    private func updatePendingMacIDs(for macID: String, items: [PendingView]) {
+        let activeIDs = Set(items.map(\.challenge.requestID))
+        pendingMacIDs = pendingMacIDs.filter { key, value in
+            value != macID || activeIDs.contains(key)
+        }
+        for item in items {
+            pendingMacIDs[item.challenge.requestID] = macID
         }
     }
 

@@ -37,9 +37,10 @@ const (
 )
 
 var (
-	ErrInsecurePermissions = errors.New("state: insecure permissions")
-	ErrDeviceNotFound      = errors.New("state: device not found")
-	ErrDeviceRevoked       = errors.New("state: device is revoked")
+	ErrInsecurePermissions  = errors.New("state: insecure permissions")
+	ErrDeviceNotFound       = errors.New("state: device not found")
+	ErrDeviceRevoked        = errors.New("state: device is revoked")
+	ErrKeyAlreadyRegistered = errors.New("state: public key already registered to another active device")
 )
 
 // APNsConfig holds Mac-side credentials for direct Apple Push Notification service delivery.
@@ -333,13 +334,60 @@ func (s *Store) ActiveDevices() ([]Device, error) {
 	return active, nil
 }
 
+func cloneDevice(d Device) Device {
+	out := d
+	if d.Keys != nil {
+		out.Keys = make([]protocol.PublicKeyInfo, len(d.Keys))
+		for i, k := range d.Keys {
+			k.PublicKeyBlob = bytes.Clone(k.PublicKeyBlob)
+			out.Keys[i] = k
+		}
+	}
+	if d.RevokedAt != nil {
+		t := *d.RevokedAt
+		out.RevokedAt = &t
+	}
+	return out
+}
+
+func checkKeyConflictsLocked(devs []Device, ownerID string, keys []protocol.PublicKeyInfo) error {
+	for _, d := range devs {
+		if d.RevokedAt != nil || d.ID == ownerID {
+			continue
+		}
+		for _, existing := range d.Keys {
+			if len(existing.PublicKeyBlob) == 0 {
+				continue
+			}
+			for _, candidate := range keys {
+				if len(candidate.PublicKeyBlob) == 0 {
+					continue
+				}
+				if bytes.Equal(existing.PublicKeyBlob, candidate.PublicKeyBlob) {
+					return fmt.Errorf("%w: key %q is already registered to device %q", ErrKeyAlreadyRegistered, candidate.Fingerprint, d.ID)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // UpsertDevice inserts a new device or replaces an existing device with the same ID.
+// Active devices cannot register a public key blob already owned by a different active device.
 func (s *Store) UpsertDevice(dev Device) error {
+	_, err := s.UpsertDeviceWithPrev(dev)
+	return err
+}
+
+// UpsertDeviceWithPrev inserts or replaces dev and returns a copy of the prior
+// device record for dev.ID (or nil if dev.ID was newly added) so callers can
+// roll back the change if a subsequent step fails.
+func (s *Store) UpsertDeviceWithPrev(dev Device) (*Device, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if dev.ID == "" {
-		return errors.New("state: device ID must not be empty")
+		return nil, errors.New("state: device ID must not be empty")
 	}
 	if dev.EnrolledAt.IsZero() {
 		dev.EnrolledAt = time.Now().UTC()
@@ -348,20 +396,69 @@ func (s *Store) UpsertDevice(dev Device) error {
 		dev.Push.Mode = PushNone
 	}
 	if !validPushMode(dev.Push.Mode) {
-		return fmt.Errorf("state: invalid push mode %q", dev.Push.Mode)
+		return nil, fmt.Errorf("state: invalid push mode %q", dev.Push.Mode)
 	}
+
+	devs, err := s.loadDevicesLocked()
+	if err != nil {
+		return nil, err
+	}
+	if dev.RevokedAt == nil {
+		if err := checkKeyConflictsLocked(devs, dev.ID, dev.Keys); err != nil {
+			return nil, err
+		}
+	}
+	for i := range devs {
+		if devs[i].ID == dev.ID {
+			prev := cloneDevice(devs[i])
+			devs[i] = cloneDevice(dev)
+			if err := s.saveDevicesLocked(devs); err != nil {
+				return nil, err
+			}
+			return &prev, nil
+		}
+	}
+	devs = append(devs, cloneDevice(dev))
+	if err := s.saveDevicesLocked(devs); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+// RestoreDevice rolls back a previous UpsertDeviceWithPrev call by restoring prev
+// if non-nil or removing the device with ID id if prev is nil.
+func (s *Store) RestoreDevice(id string, prev *Device) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	devs, err := s.loadDevicesLocked()
 	if err != nil {
 		return err
 	}
+	if prev == nil {
+		filtered := make([]Device, 0, len(devs))
+		changed := false
+		for _, d := range devs {
+			if d.ID == id {
+				changed = true
+				continue
+			}
+			filtered = append(filtered, d)
+		}
+		if !changed {
+			return nil
+		}
+		return s.saveDevicesLocked(filtered)
+	}
+
+	restored := cloneDevice(*prev)
 	for i := range devs {
-		if devs[i].ID == dev.ID {
-			devs[i] = dev
+		if devs[i].ID == id {
+			devs[i] = restored
 			return s.saveDevicesLocked(devs)
 		}
 	}
-	devs = append(devs, dev)
+	devs = append(devs, restored)
 	return s.saveDevicesLocked(devs)
 }
 
@@ -405,6 +502,9 @@ func (s *Store) UpdateDeviceKeys(nodePub key.NodePublic, keys []protocol.PublicK
 		if devs[i].RevokedAt != nil {
 			sawRevoked = true
 			continue
+		}
+		if err := checkKeyConflictsLocked(devs, devs[i].ID, keys); err != nil {
+			return err
 		}
 		devs[i].Keys = keys
 		if apnsToken != "" {

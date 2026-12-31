@@ -911,3 +911,200 @@ func TestSubmitPrecomputedSignatureRejectsAlgorithmMismatch(t *testing.T) {
 	default:
 	}
 }
+
+func buildSSHSIGPayload(namespace, hashAlgo string, digest []byte) []byte {
+	var buf bytes.Buffer
+	buf.WriteString("SSHSIG")
+	writeBytes := func(b []byte) {
+		var lenBuf [4]byte
+		lenBuf[0] = byte(len(b) >> 24)
+		lenBuf[1] = byte(len(b) >> 16)
+		lenBuf[2] = byte(len(b) >> 8)
+		lenBuf[3] = byte(len(b))
+		buf.Write(lenBuf[:])
+		buf.Write(b)
+	}
+	writeBytes([]byte(namespace))
+	writeBytes(nil) // reserved
+	writeBytes([]byte(hashAlgo))
+	writeBytes(digest)
+	return buf.Bytes()
+}
+
+func TestPollPendingFlagsAlgorithmMismatchAndUsesLocalAlgorithm(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	mem := transport.NewMemNetwork()
+	phoneDir := filepath.Join(t.TempDir(), "phone")
+	eng, err := signer.NewEngine(phoneDir, nil, func(k key.NodePrivate) (transport.Dialer, error) {
+		return mem.Dialer(k), nil
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	compKP, err := crypto.GenerateKey(crypto.AlgoMLDSA87P384)
+	if err != nil {
+		t.Fatalf("crypto.GenerateKey: %v", err)
+	}
+	if err := eng.RegisterKeyMetadata(protocol.PublicKeyInfo{
+		ID:            "k-comp-1",
+		Label:         "Composite PQ",
+		Algorithm:     compKP.Algorithm,
+		PublicKeyBlob: compKP.PublicBlob,
+		Fingerprint:   compKP.Fingerprint,
+	}); err != nil {
+		t.Fatalf("RegisterKeyMetadata: %v", err)
+	}
+
+	// Rogue Mac spoofs challenge.Algorithm as ssh-mldsa44-ed25519 for a local ssh-mldsa87-p384 key.
+	spoofed := protocol.SignChallenge{
+		RequestID:      "req-poll-spoof",
+		KeyFingerprint: compKP.Fingerprint,
+		Algorithm:      crypto.AlgoMLDSA44Ed25519,
+		ToSign:         buildSSHSIGPayload("git", "sha512", []byte("0123456789abcdef")),
+		CreatedAt:      time.Now().UTC(),
+		ExpiresAt:      time.Now().UTC().Add(time.Minute),
+	}
+	pairURI, _ := startRogueChallengeMac(t, mem, spoofed)
+	paired, err := eng.Pair(ctx, pairURI, "iPhone", "")
+	if err != nil {
+		t.Fatalf("Pair: %v", err)
+	}
+
+	views, err := eng.PollPending(ctx, paired.ID, 1)
+	if err != nil || len(views) != 1 {
+		t.Fatalf("PollPending = %d, %v; want 1", len(views), err)
+	}
+	v := views[0]
+	if !v.Summary.HighRisk {
+		t.Fatal("expected Summary.HighRisk = true on algorithm mismatch")
+	}
+	foundMismatchWarning := false
+	for _, w := range v.Summary.Warnings {
+		if strings.Contains(w, crypto.AlgoMLDSA44Ed25519) && strings.Contains(w, crypto.AlgoMLDSA87P384) {
+			foundMismatchWarning = true
+		}
+	}
+	if !foundMismatchWarning {
+		t.Fatalf("expected algorithm mismatch warning mentioning both algos, got %v", v.Summary.Warnings)
+	}
+	foundLocalAlgoField := false
+	for _, f := range v.Summary.Fields {
+		if f.Label == "Signing key algorithm" {
+			if f.Value != crypto.AlgoMLDSA87P384 {
+				t.Fatalf("Signing key algorithm field = %q, want local algorithm %q", f.Value, crypto.AlgoMLDSA87P384)
+			}
+			foundLocalAlgoField = true
+		}
+	}
+	if !foundLocalAlgoField {
+		t.Fatalf("expected Signing key algorithm field in SSHSIG summary, got %+v", v.Summary.Fields)
+	}
+}
+
+func TestApproveWithKeyBytesRejectsSpoofedAlgorithmAndKeyIDMismatch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	mem := transport.NewMemNetwork()
+	phoneDir := filepath.Join(t.TempDir(), "phone")
+	eng, err := signer.NewEngine(phoneDir, nil, func(k key.NodePrivate) (transport.Dialer, error) {
+		return mem.Dialer(k), nil
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	p384KP, err := crypto.GenerateKey(crypto.AlgoP384)
+	if err != nil {
+		t.Fatalf("crypto.GenerateKey: %v", err)
+	}
+	if err := eng.RegisterKeyMetadata(protocol.PublicKeyInfo{
+		ID:            "k-p384-1",
+		Label:         "Local P-384",
+		Algorithm:     p384KP.Algorithm,
+		PublicKeyBlob: p384KP.PublicBlob,
+		Fingerprint:   p384KP.Fingerprint,
+	}); err != nil {
+		t.Fatalf("RegisterKeyMetadata: %v", err)
+	}
+
+	// 1. Rogue Mac sends spoofed algorithm (ssh-mldsa44-ed25519) for the registered P-384 key.
+	spoofed := protocol.SignChallenge{
+		RequestID:      "req-spoof-bytes",
+		KeyFingerprint: p384KP.Fingerprint,
+		Algorithm:      crypto.AlgoMLDSA44Ed25519,
+		ToSign:         []byte("spoofed payload"),
+		CreatedAt:      time.Now().UTC(),
+		ExpiresAt:      time.Now().UTC().Add(time.Minute),
+	}
+	pairURI1, submitted1 := startRogueChallengeMac(t, mem, spoofed)
+	paired1, err := eng.Pair(ctx, pairURI1, "iPhone", "")
+	if err != nil {
+		t.Fatalf("Pair 1: %v", err)
+	}
+	if _, err := eng.PollPending(ctx, paired1.ID, 1); err != nil {
+		t.Fatalf("PollPending 1: %v", err)
+	}
+	if err := eng.ApproveWithKeyBytes(ctx, paired1.ID, spoofed.RequestID, "k-p384-1", p384KP.PrivateEnvelope); !errors.Is(err, signer.ErrKeyMismatch) {
+		t.Fatalf("ApproveWithKeyBytes(spoofed algo) err = %v, want ErrKeyMismatch", err)
+	}
+
+	// 2. Matching algorithm, but mismatched keyID must fail with ErrKeyMismatch before signing.
+	matching := protocol.SignChallenge{
+		RequestID:      "req-match-bytes",
+		KeyFingerprint: p384KP.Fingerprint,
+		Algorithm:      p384KP.Algorithm,
+		ToSign:         []byte("real payload"),
+		CreatedAt:      time.Now().UTC(),
+		ExpiresAt:      time.Now().UTC().Add(time.Minute),
+	}
+	pairURI2, submitted2 := startRogueChallengeMac(t, mem, matching)
+	paired2, err := eng.Pair(ctx, pairURI2, "iPhone", "")
+	if err != nil {
+		t.Fatalf("Pair 2: %v", err)
+	}
+	if _, err := eng.PollPending(ctx, paired2.ID, 1); err != nil {
+		t.Fatalf("PollPending 2: %v", err)
+	}
+	if err := eng.ApproveWithKeyBytes(ctx, paired2.ID, matching.RequestID, "wrong-key-id", p384KP.PrivateEnvelope); !errors.Is(err, signer.ErrKeyMismatch) {
+		t.Fatalf("ApproveWithKeyBytes(wrong keyID) err = %v, want ErrKeyMismatch", err)
+	}
+
+	// 3. Unregistered fingerprint must fail with ErrKeyNotFound.
+	unregKP, err := crypto.GenerateKey(crypto.AlgoP384)
+	if err != nil {
+		t.Fatalf("crypto.GenerateKey unreg: %v", err)
+	}
+	unreg := protocol.SignChallenge{
+		RequestID:      "req-unreg",
+		KeyFingerprint: unregKP.Fingerprint,
+		Algorithm:      unregKP.Algorithm,
+		ToSign:         []byte("unregistered payload"),
+		CreatedAt:      time.Now().UTC(),
+		ExpiresAt:      time.Now().UTC().Add(time.Minute),
+	}
+	pairURI3, submitted3 := startRogueChallengeMac(t, mem, unreg)
+	paired3, err := eng.Pair(ctx, pairURI3, "iPhone", "")
+	if err != nil {
+		t.Fatalf("Pair 3: %v", err)
+	}
+	if _, err := eng.PollPending(ctx, paired3.ID, 1); err != nil {
+		t.Fatalf("PollPending 3: %v", err)
+	}
+	if err := eng.ApproveWithKeyBytes(ctx, paired3.ID, unreg.RequestID, "", unregKP.PrivateEnvelope); !errors.Is(err, signer.ErrKeyNotFound) {
+		t.Fatalf("ApproveWithKeyBytes(unregistered key) err = %v, want ErrKeyNotFound", err)
+	}
+
+	select {
+	case req := <-submitted1:
+		t.Fatalf("unexpected transmission to rogue mac 1: %+v", req)
+	case req := <-submitted2:
+		t.Fatalf("unexpected transmission to rogue mac 2: %+v", req)
+	case req := <-submitted3:
+		t.Fatalf("unexpected transmission to rogue mac 3: %+v", req)
+	default:
+	}
+}

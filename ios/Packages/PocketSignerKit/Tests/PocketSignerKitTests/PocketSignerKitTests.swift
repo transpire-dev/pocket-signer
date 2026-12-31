@@ -531,11 +531,154 @@ final class PocketSignerKitTests: XCTestCase {
         XCTAssertEqual(state.selectedTab, .approve)
         XCTAssertEqual(state.highlightedRequestID, "req-deep")
 
-        // 9. Delete key
+        // 9. Delete key and verify paired Macs are synced
+        await bridge.resetSyncLog()
         await state.deleteKey(p384Key)
         XCTAssertNil(state.lastError)
         XCTAssertEqual(state.keys.map(\.id), [compatKey.id])
         XCTAssertNil(state.keyBackends[p384Key.id])
+        let syncedAfterDelete = await bridge.syncedMacIDs
+        XCTAssertEqual(syncedAfterDelete, [state.macs[0].id], "deleteKey must sync paired Macs")
+    }
+
+    @MainActor
+    func testAppStateApproveFailsClosedOnSpoofedAlgorithmBeforeVaultOrBridgeAccess() async throws {
+        let bridge = InMemoryCoreBridge()
+        let vault = SpyKeyVault()
+        let backendStore = InMemoryKeyBackendStore()
+        let signer = SwiftNativeSigner(preferSecureEnclave: false)
+        let state = AppState(
+            core: bridge,
+            vault: vault,
+            backendStore: backendStore,
+            nativeSigner: signer
+        )
+
+        // Generate a Swift-native P-384 key and pair a Mac.
+        await state.generateKey(algorithm: .p384, label: "Hardware P-384")
+        XCTAssertNil(state.lastError)
+        let localP384 = try XCTUnwrap(state.keys.first)
+
+        let uri = "pocketsigner://pair?v=1&addr=nodekey:rogue&token=\(validToken)&name=RogueMac"
+        await state.pair(uriString: uri, deviceName: "iPhone")
+        XCTAssertNil(state.lastError)
+
+        // Compromised Mac sends a challenge whose fingerprint matches our Swift-native P-384 key,
+        // but spoofs algorithm as Go-backed ssh-mldsa44-ed25519!
+        let spoofedChallenge = SignChallenge(
+            requestID: "req-spoof-swift-to-go",
+            keyFingerprint: localP384.fingerprint,
+            algorithm: KeyAlgorithm.mldsa44Ed25519.rawValue,
+            flags: 0,
+            toSign: Data("spoofed".utf8),
+            createdAt: Date(),
+            expiresAt: Date().addingTimeInterval(90),
+            clientHint: "ssh victim"
+        )
+        let spoofedPending = PendingView(
+            challenge: spoofedChallenge,
+            summary: PayloadSummary(
+                kind: "ssh_userauth",
+                title: "SSH login as gavin",
+                subtitle: KeyAlgorithm.p384.rawValue,
+                highRisk: true,
+                warnings: ["Algorithm mismatch"],
+                fields: [],
+                payloadSHA256: "deadbeef",
+                payloadBytes: 7
+            ),
+            keyLabel: localP384.label,
+            keyID: localP384.id
+        )
+        await bridge.setPending([spoofedPending], for: state.macs[0].id)
+        await state.refreshPending(waitSeconds: 0)
+
+        await vault.resetCounters()
+        await state.approve(pending: spoofedPending)
+
+        XCTAssertNotNil(state.lastError, "AppState.approve must fail closed when challenge algorithm mismatches local key")
+        let vaultLoads = await vault.loadCount
+        let prepareCalls = await bridge.prepareSwiftSignCalls
+        let goApprovals = await bridge.approvedWithKeyRequests
+        let swiftApprovals = await bridge.submittedSwiftSignatures
+        XCTAssertEqual(vaultLoads, 0, "AppState.approve must fail BEFORE Keychain / Face ID access")
+        XCTAssertEqual(prepareCalls, 0, "AppState.approve must fail BEFORE calling prepareSwiftSign")
+        XCTAssertTrue(goApprovals.isEmpty, "AppState.approve must NEVER route a Swift-native key to approveWithKey")
+        XCTAssertTrue(swiftApprovals.isEmpty)
+        XCTAssertEqual(state.pendingRequests.count, 1)
+    }
+
+    @MainActor
+    func testAppStateMultiMacSelectionAndDeepLinkResolution() async throws {
+        let bridge = InMemoryCoreBridge()
+        let vault = InMemoryKeyVault()
+        let backendStore = InMemoryKeyBackendStore()
+        let signer = SwiftNativeSigner(preferSecureEnclave: false)
+        let state = AppState(
+            core: bridge,
+            vault: vault,
+            backendStore: backendStore,
+            nativeSigner: signer
+        )
+
+        await state.generateKey(algorithm: .p384, label: "Primary P-384")
+        let p384Key = try XCTUnwrap(state.keys.first)
+
+        // Pair two Macs: Studio (mac-1) and Mini (mac-2).
+        await state.pair(
+            uriString: "pocketsigner://pair?v=1&addr=nodekey:mac1&token=\(validToken)&name=Studio",
+            deviceName: "iPhone"
+        )
+        await state.pair(
+            uriString: "pocketsigner://pair?v=1&addr=nodekey:mac2&token=\(validToken)&name=Mini",
+            deviceName: "iPhone"
+        )
+        XCTAssertEqual(state.macs.count, 2)
+        let mac1 = state.macs[0]
+        let mac2 = state.macs[1]
+
+        let req1 = makePending(reqID: "req-mac1", key: p384Key, kind: "ssh_userauth", title: "Studio login", highRisk: false)
+        let req2 = makePending(reqID: "req-mac2", key: p384Key, kind: "ssh_userauth", title: "Mini login", highRisk: false)
+        await bridge.setPending([req1], for: mac1.id)
+        await bridge.setPending([req2], for: mac2.id)
+
+        // Select mac1 via selectMac -> loads only mac1's pending request.
+        await state.selectMac(mac1.id)
+        XCTAssertEqual(state.selectedMacID, mac1.id)
+        XCTAssertEqual(state.pendingRequests.map(\.id), ["req-mac1"])
+
+        // Switch to mac2 when mac2 has no pending requests -> stale mac1 items are cleared.
+        await bridge.setPending([], for: mac2.id)
+        await state.selectMac(mac2.id)
+        XCTAssertEqual(state.selectedMacID, mac2.id)
+        XCTAssertTrue(state.pendingRequests.isEmpty, "Switching Macs must clear stale pending requests from previous Mac")
+
+        // Restore req2 on mac2, keep mac1 selected, then open deep link for req-mac2.
+        await bridge.setPending([req2], for: mac2.id)
+        await state.selectMac(mac1.id)
+        XCTAssertEqual(state.selectedMacID, mac1.id)
+        XCTAssertEqual(state.pendingRequests.map(\.id), ["req-mac1"])
+
+        let deepLinkURL = try XCTUnwrap(URL(string: "pocketsigner://approve?req=req-mac2"))
+        await state.handleDeepLink(url: deepLinkURL)
+        XCTAssertEqual(state.selectedTab, .approve)
+        XCTAssertEqual(state.selectedMacID, mac2.id, "Deep link must switch to the Mac owning the requested challenge")
+        XCTAssertEqual(state.highlightedRequestID, "req-mac2")
+        XCTAssertEqual(state.pendingRequests.map(\.id), ["req-mac2"])
+
+        // Even if selectedMacID changes before approve runs, approving req2 must target mac2 (its originating Mac).
+        state.selectedMacID = mac1.id
+        await state.approve(pending: req2)
+        XCTAssertNil(state.lastError)
+        let approvedMac = await bridge.approvedMacByRequestID["req-mac2"]
+        XCTAssertEqual(approvedMac, mac2.id, "approve(pending:) must target the Mac that issued the challenge")
+
+        // Deleting a key must sync BOTH paired Macs.
+        await bridge.resetSyncLog()
+        await state.deleteKey(p384Key)
+        XCTAssertNil(state.lastError)
+        let syncedMacs = await bridge.syncedMacIDs
+        XCTAssertEqual(Set(syncedMacs), Set([mac1.id, mac2.id]), "deleteKey must sync all paired Macs")
     }
 
     func testPublicKeyAuthorizedKeyLineAndModelRoundTrips() throws {
@@ -619,19 +762,61 @@ final class ZeroizedFlag: @unchecked Sendable {
     }
 }
 
+actor SpyKeyVault: KeyVaultProtocol {
+    private var storage: [String: Data] = [:]
+    private(set) var loadCount: Int = 0
+
+    func resetCounters() {
+        loadCount = 0
+    }
+
+    func storeSecret(keyID: String, data: Data) async throws {
+        storage[keyID] = Data(data)
+    }
+
+    func loadSecret(keyID: String, prompt: String, authContext: AuthContextHandle?) async throws -> Data {
+        loadCount += 1
+        guard let data = storage[keyID] else {
+            throw KeyVaultError.keyNotFound(keyID)
+        }
+        return Data(data)
+    }
+
+    func deleteSecret(keyID: String) async throws {
+        if var existing = storage.removeValue(forKey: keyID) {
+            zeroize(&existing)
+        }
+    }
+}
+
 // MARK: - Protocol-Conforming In-Memory Core Bridge for AppState Unit Tests
 
 actor InMemoryCoreBridge: PocketSignerCoreProtocol {
     private var keys: [PublicKeyInfo] = []
     private var macs: [PairedMac] = []
-    private var pending: [PendingView] = []
+    private var pendingByMac: [String: [PendingView]] = [:]
+    private var defaultPending: [PendingView] = []
     private(set) var submittedSwiftSignatures: [String: SwiftSignatureSubmission] = [:]
     private(set) var approvedWithKeyRequests: [String] = []
+    private(set) var approvedMacByRequestID: [String: String] = [:]
     private(set) var rejectedRequests: [String: String] = [:]
+    private(set) var syncedMacIDs: [String] = []
+    private(set) var prepareSwiftSignCalls: Int = 0
     private(set) var lastPrivateEnvelopeWasZeroedByCaller: Bool = false
 
     func setPending(_ items: [PendingView]) {
-        pending = items
+        defaultPending = items
+        if let firstMac = macs.first {
+            pendingByMac[firstMac.id] = items
+        }
+    }
+
+    func setPending(_ items: [PendingView], for macID: String) {
+        pendingByMac[macID] = items
+    }
+
+    func resetSyncLog() {
+        syncedMacIDs = []
     }
 
     func initialize(stateDir: String, derpMapURL: String?) async throws {}
@@ -693,16 +878,21 @@ actor InMemoryCoreBridge: PocketSignerCoreProtocol {
 
     func unpairMac(macID: String) async throws {
         macs.removeAll { $0.id == macID }
+        pendingByMac.removeValue(forKey: macID)
     }
 
-    func syncKeys(macID: String, apnsToken: String?) async throws {}
+    func syncKeys(macID: String, apnsToken: String?) async throws {
+        syncedMacIDs.append(macID)
+    }
 
     func pollPending(macID: String, waitSeconds: Int) async throws -> [PendingView] {
-        pending
+        pendingByMac[macID] ?? defaultPending
     }
 
     func prepareSwiftSign(macID: String, reqID: String) async throws -> SwiftSignPrep {
-        guard let item = pending.first(where: { $0.challenge.requestID == reqID }) else {
+        prepareSwiftSignCalls += 1
+        let items = pendingByMac[macID] ?? defaultPending
+        guard let item = items.first(where: { $0.challenge.requestID == reqID }) else {
             throw PocketSignerCoreError.bridgeFailure("request not found")
         }
         return SwiftSignPrep(
@@ -718,7 +908,9 @@ actor InMemoryCoreBridge: PocketSignerCoreProtocol {
 
     func approveWithSwiftSignature(macID: String, reqID: String, submission: SwiftSignatureSubmission) async throws {
         submittedSwiftSignatures[reqID] = submission
-        pending.removeAll { $0.challenge.requestID == reqID }
+        approvedMacByRequestID[reqID] = macID
+        pendingByMac[macID]?.removeAll { $0.challenge.requestID == reqID }
+        defaultPending.removeAll { $0.challenge.requestID == reqID }
     }
 
     func approveWithKey(macID: String, reqID: String, keyID: String, privateEnvelope: Data) async throws {
@@ -726,7 +918,9 @@ actor InMemoryCoreBridge: PocketSignerCoreProtocol {
             throw PocketSignerCoreError.bridgeFailure("received all-zero envelope")
         }
         approvedWithKeyRequests.append(reqID)
-        pending.removeAll { $0.challenge.requestID == reqID }
+        approvedMacByRequestID[reqID] = macID
+        pendingByMac[macID]?.removeAll { $0.challenge.requestID == reqID }
+        defaultPending.removeAll { $0.challenge.requestID == reqID }
     }
 
     func markEnvelopeZeroed(_ wasZeroed: Bool) {
@@ -735,7 +929,8 @@ actor InMemoryCoreBridge: PocketSignerCoreProtocol {
 
     func reject(macID: String, reqID: String, reason: String) async throws {
         rejectedRequests[reqID] = reason
-        pending.removeAll { $0.challenge.requestID == reqID }
+        pendingByMac[macID]?.removeAll { $0.challenge.requestID == reqID }
+        defaultPending.removeAll { $0.challenge.requestID == reqID }
     }
 
     func inspectPayload(toSign: Data, algorithm: String, fingerprint: String) async throws -> PayloadSummary {

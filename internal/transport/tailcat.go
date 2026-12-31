@@ -374,16 +374,15 @@ func ListenTailcatPairing(ctx context.Context, derpMapURL string, onConn func(*P
 			return l.handleConn
 		},
 	}
+	l.srv = srv
 	if err := srv.Start(); err != nil {
 		return nil, fmt.Errorf("transport: start pairing listener: %w", err)
 	}
-	l.srv = srv
 	addr := string(srv.TailcatAddr())
 	l.addr = addr
 	l.secret.Store(addr)
 
 	l.mu.Lock()
-	l.srv = srv
 	// context.AfterFunc runs its callback in a separate goroutine, so calling
 	// it under l.mu cannot deadlock and ensures l.stopCtx is set before Close.
 	l.stopCtx = context.AfterFunc(ctx, func() { _ = l.Close() })

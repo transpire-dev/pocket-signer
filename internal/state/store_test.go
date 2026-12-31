@@ -447,3 +447,115 @@ func TestStoreConcurrentAccess(t *testing.T) {
 		t.Fatalf("ListDevices len = %d, want 10", len(devs))
 	}
 }
+
+func TestStoreRejectsCrossDeviceKeyHijacking(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pubA := testNodePublic(t)
+	pubB := testNodePublic(t)
+	blobA := []byte("ssh-ed25519-blob-a")
+	blobB := []byte("ssh-ed25519-blob-b")
+
+	devA := testDevice("dev-a", "Phone A", pubA, blobA, "SHA256:a")
+	devB := testDevice("dev-b", "Phone B", pubB, blobB, "SHA256:b")
+
+	if err := s.UpsertDevice(devA); err != nil {
+		t.Fatalf("UpsertDevice devA: %v", err)
+	}
+
+	// 1. UpsertDevice for a different active device claiming devA's key must fail.
+	hijackDev := testDevice("dev-hijack", "Hijack", testNodePublic(t), blobA, "SHA256:a")
+	if err := s.UpsertDevice(hijackDev); !errors.Is(err, ErrKeyAlreadyRegistered) {
+		t.Fatalf("UpsertDevice(hijack) err = %v, want ErrKeyAlreadyRegistered", err)
+	}
+	devs, err := s.ListDevices()
+	if err != nil || len(devs) != 1 {
+		t.Fatalf("ListDevices after rejected hijack = %d, %v; want 1", len(devs), err)
+	}
+
+	// 2. Re-upserting devA with its own key must still succeed.
+	devA.Name = "Phone A Renamed"
+	if err := s.UpsertDevice(devA); err != nil {
+		t.Fatalf("UpsertDevice(devA self update): %v", err)
+	}
+
+	// 3. Register devB with its own key, then attempt UpdateDeviceKeys claiming devA's key.
+	if err := s.UpsertDevice(devB); err != nil {
+		t.Fatalf("UpsertDevice(devB): %v", err)
+	}
+	err = s.UpdateDeviceKeys(pubB, []protocol.PublicKeyInfo{
+		{ID: "stolen", Label: "stolen", Algorithm: "ssh-ed25519", PublicKeyBlob: blobA, Fingerprint: "SHA256:a"},
+	}, "")
+	if !errors.Is(err, ErrKeyAlreadyRegistered) {
+		t.Fatalf("UpdateDeviceKeys(hijack) err = %v, want ErrKeyAlreadyRegistered", err)
+	}
+	owner, _, ok := s.FindKeyOwner(blobA)
+	if !ok || owner.ID != "dev-a" {
+		t.Fatalf("FindKeyOwner(blobA) = (%+v, %v), want dev-a", owner, ok)
+	}
+
+	// 4. After revoking devA, devB may legitimately register blobA.
+	if err := s.RevokeDevice("dev-a"); err != nil {
+		t.Fatalf("RevokeDevice(dev-a): %v", err)
+	}
+	if err := s.UpdateDeviceKeys(pubB, []protocol.PublicKeyInfo{
+		{ID: "migrated", Label: "migrated", Algorithm: "ssh-ed25519", PublicKeyBlob: blobA, Fingerprint: "SHA256:a"},
+	}, ""); err != nil {
+		t.Fatalf("UpdateDeviceKeys after revoking prior owner: %v", err)
+	}
+	owner, _, ok = s.FindKeyOwner(blobA)
+	if !ok || owner.ID != "dev-b" {
+		t.Fatalf("FindKeyOwner(blobA) after migration = (%+v, %v), want dev-b", owner, ok)
+	}
+}
+
+func TestStoreUpsertWithPrevAndRestoreDevice(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pub1 := testNodePublic(t)
+	d1 := testDevice("dev-1", "Original", pub1, []byte("blob-1"), "SHA256:1")
+
+	prev, err := s.UpsertDeviceWithPrev(d1)
+	if err != nil {
+		t.Fatalf("UpsertDeviceWithPrev new: %v", err)
+	}
+	if prev != nil {
+		t.Fatalf("expected nil prev for new device, got %+v", prev)
+	}
+
+	// Roll back newly inserted device -> removed completely.
+	if err := s.RestoreDevice("dev-1", prev); err != nil {
+		t.Fatalf("RestoreDevice(nil): %v", err)
+	}
+	devs, err := s.ListDevices()
+	if err != nil || len(devs) != 0 {
+		t.Fatalf("ListDevices after rollback = %d, %v; want 0", len(devs), err)
+	}
+
+	// Insert, then overwrite, then roll back to previous snapshot.
+	if err := s.UpsertDevice(d1); err != nil {
+		t.Fatalf("UpsertDevice d1: %v", err)
+	}
+	d1New := d1
+	d1New.Name = "Overwritten"
+	prev, err = s.UpsertDeviceWithPrev(d1New)
+	if err != nil {
+		t.Fatalf("UpsertDeviceWithPrev update: %v", err)
+	}
+	if prev == nil || prev.Name != "Original" {
+		t.Fatalf("unexpected prev snapshot: %+v", prev)
+	}
+	if err := s.RestoreDevice("dev-1", prev); err != nil {
+		t.Fatalf("RestoreDevice(prev): %v", err)
+	}
+	devs, err = s.ListDevices()
+	if err != nil || len(devs) != 1 || devs[0].Name != "Original" {
+		t.Fatalf("ListDevices after restore = %+v, %v; want Original", devs, err)
+	}
+}

@@ -980,3 +980,206 @@ func TestAgentSyncKeysUpdatesCachedIdentities(t *testing.T) {
 	_ = conn.Close()
 	_ = io.EOF
 }
+
+func TestAgentRejectsCertBlobsAndCrossDeviceKeyHijacking(t *testing.T) {
+	phoneAPriv := key.NewNode()
+	phoneBPriv := key.NewNode()
+	kpA := mustGenKey(t, crypto.AlgoP384)
+	kpB := mustGenKey(t, crypto.AlgoEd25519)
+	pqKP := mustGenKey(t, crypto.AlgoMLDSA87P384)
+
+	// Build both an OpenSSH standard cert blob (ed25519-cert-v01) and a PQ hybrid cert blob.
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	buildCert := func(sub *crypto.KeyPair) []byte {
+		toSign, unsigned, err := crypto.BuildCertToSign(crypto.CertParams{
+			SubjectPubBlob:  sub.PublicBlob,
+			CertType:        ssh.UserCert,
+			Serial:          1,
+			KeyID:           "cert-key",
+			ValidPrincipals: []string{"gavin"},
+			ValidAfter:      now.Add(-time.Minute),
+			ValidBefore:     now.Add(time.Hour),
+			CAPubBlob:       kpA.PublicBlob,
+		})
+		if err != nil {
+			t.Fatalf("BuildCertToSign(%s): %v", sub.Algorithm, err)
+		}
+		sig, err := crypto.SignWithEnvelope(kpA.Algorithm, kpA.PrivateEnvelope, toSign)
+		if err != nil {
+			t.Fatalf("SignWithEnvelope: %v", err)
+		}
+		blob, err := crypto.FinalizeCert(unsigned, sig)
+		if err != nil {
+			t.Fatalf("FinalizeCert: %v", err)
+		}
+		return blob
+	}
+	edCertBlob := buildCert(kpB)
+	pqCertBlob := buildCert(pqKP)
+
+	devA := makeDevice("phone-a", "Phone A", phoneAPriv.Public(), protocol.PublicKeyInfo{
+		ID:            "k-a",
+		Label:         "a-key",
+		Algorithm:     kpA.Algorithm,
+		PublicKeyBlob: kpA.PublicBlob,
+		Fingerprint:   kpA.Fingerprint,
+	})
+	devB := makeDevice("phone-b", "Phone B", phoneBPriv.Public(), protocol.PublicKeyInfo{
+		ID:            "k-b",
+		Label:         "b-key",
+		Algorithm:     kpB.Algorithm,
+		PublicKeyBlob: kpB.PublicBlob,
+		Fingerprint:   kpB.Fingerprint,
+	})
+	h := newTestHarness(t, []state.Device{devA, devB}, 5*time.Second, nil)
+
+	// 1. sync_keys with cert blobs (standard OpenSSH and PQ cert) must be rejected.
+	connB, err := h.memNet.Dialer(phoneBPriv).Dial(context.Background(), h.daemon.SigningAddr(), protocol.SigningPort)
+	if err != nil {
+		t.Fatalf("Phone B dial: %v", err)
+	}
+	defer connB.Close()
+
+	for _, tc := range []struct {
+		name string
+		algo string
+		blob []byte
+	}{
+		{"ed25519_cert", ssh.CertAlgoED25519v01, edCertBlob},
+		{"mldsa87_p384_cert", crypto.AlgoMLDSA87P384Cert, pqCertBlob},
+	} {
+		if err := protocol.WriteFrame(connB, protocol.SyncKeysRequest{
+			V:    protocol.Version,
+			Type: protocol.TypeSyncKeysRequest,
+			Keys: []protocol.PublicKeyInfo{
+				{
+					ID:            "cert-" + tc.name,
+					Label:         tc.name,
+					Algorithm:     tc.algo,
+					PublicKeyBlob: tc.blob,
+					Fingerprint:   crypto.FingerprintSHA256(tc.blob),
+				},
+			},
+		}); err != nil {
+			t.Fatalf("write sync_keys(%s): %v", tc.name, err)
+		}
+		var errResp protocol.ErrorResponse
+		if err := protocol.ReadFrame(connB, &errResp); err != nil {
+			t.Fatalf("read sync_keys(%s) error: %v", tc.name, err)
+		}
+		if errResp.Type != protocol.TypeError || errResp.Code != "invalid_key" {
+			t.Fatalf("sync_keys(%s) got %+v, want TypeError invalid_key", tc.name, errResp)
+		}
+	}
+
+	// 2. sync_keys from Phone B trying to shadow Phone A's public key must be rejected.
+	if err := protocol.WriteFrame(connB, protocol.SyncKeysRequest{
+		V:    protocol.Version,
+		Type: protocol.TypeSyncKeysRequest,
+		Keys: []protocol.PublicKeyInfo{
+			{
+				ID:            "hijack-a",
+				Label:         "hijack",
+				Algorithm:     kpA.Algorithm,
+				PublicKeyBlob: kpA.PublicBlob,
+				Fingerprint:   kpA.Fingerprint,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("write hijack sync_keys: %v", err)
+	}
+	var hijackResp protocol.ErrorResponse
+	if err := protocol.ReadFrame(connB, &hijackResp); err != nil {
+		t.Fatalf("read hijack sync_keys response: %v", err)
+	}
+	if hijackResp.Type != protocol.TypeError || hijackResp.Code != "sync_failed" {
+		t.Fatalf("hijack sync_keys got %+v, want TypeError sync_failed", hijackResp)
+	}
+	owner, _, ok := h.store.FindKeyOwner(kpA.PublicBlob)
+	if !ok || owner.ID != "phone-a" {
+		t.Fatalf("FindKeyOwner(kpA) = (%+v, %v), want phone-a", owner, ok)
+	}
+
+	// 3. pair_request with a cert blob must be rejected without persisting the device.
+	ctrl := agent.NewControlClient(h.daemon.ControlSocketPath())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sessCert, err := ctrl.StartPair(ctx, "Test-Mac", 5*time.Second)
+	if err != nil {
+		t.Fatalf("StartPair cert: %v", err)
+	}
+	parsedCert, err := protocol.ParsePairingURI(sessCert.PairingURI)
+	if err != nil {
+		t.Fatalf("ParsePairingURI: %v", err)
+	}
+	phoneCPriv := key.NewNode()
+	cConn, err := h.memNet.Dialer(phoneCPriv).Dial(ctx, parsedCert.Addr, protocol.PairingPort)
+	if err != nil {
+		t.Fatalf("dial pairing cert: %v", err)
+	}
+	if err := protocol.WriteFrame(cConn, protocol.PairRequest{
+		V:          protocol.Version,
+		Type:       protocol.TypePairRequest,
+		Token:      parsedCert.Token,
+		DeviceID:   "phone-cert",
+		DeviceName: "Cert Phone",
+		Keys: []protocol.PublicKeyInfo{
+			{
+				ID:            "c1",
+				Label:         "cert",
+				Algorithm:     ssh.CertAlgoED25519v01,
+				PublicKeyBlob: edCertBlob,
+				Fingerprint:   crypto.FingerprintSHA256(edCertBlob),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("write cert pair_request: %v", err)
+	}
+	var certPairErr protocol.ErrorResponse
+	if err := protocol.ReadFrame(cConn, &certPairErr); err != nil {
+		t.Fatalf("read cert pair_request err: %v", err)
+	}
+	_ = cConn.Close()
+	if certPairErr.Type != protocol.TypeError || certPairErr.Code != "invalid_key" {
+		t.Fatalf("cert pair_request got %+v, want TypeError invalid_key", certPairErr)
+	}
+
+	// 4. pair_request attempting to claim active Phone A's key blob must be rejected.
+	cHijackConn, err := h.memNet.Dialer(phoneCPriv).Dial(ctx, parsedCert.Addr, protocol.PairingPort)
+	if err != nil {
+		t.Fatalf("dial pairing hijack: %v", err)
+	}
+	if err := protocol.WriteFrame(cHijackConn, protocol.PairRequest{
+		V:          protocol.Version,
+		Type:       protocol.TypePairRequest,
+		Token:      parsedCert.Token,
+		DeviceID:   "phone-hijack",
+		DeviceName: "Hijack Phone",
+		Keys: []protocol.PublicKeyInfo{
+			{
+				ID:            "stolen-a",
+				Label:         "stolen",
+				Algorithm:     kpA.Algorithm,
+				PublicKeyBlob: kpA.PublicBlob,
+				Fingerprint:   kpA.Fingerprint,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("write hijack pair_request: %v", err)
+	}
+	var hijackPairErr protocol.ErrorResponse
+	if err := protocol.ReadFrame(cHijackConn, &hijackPairErr); err != nil {
+		t.Fatalf("read hijack pair_request err: %v", err)
+	}
+	_ = cHijackConn.Close()
+	if hijackPairErr.Type != protocol.TypeError || hijackPairErr.Code != "invalid_key" {
+		t.Fatalf("hijack pair_request got %+v, want TypeError invalid_key", hijackPairErr)
+	}
+
+	// Store must still contain only phone-a and phone-b.
+	devs, err := h.store.ListDevices()
+	if err != nil || len(devs) != 2 {
+		t.Fatalf("ListDevices after rejected pairings = %d, %v; want 2", len(devs), err)
+	}
+}

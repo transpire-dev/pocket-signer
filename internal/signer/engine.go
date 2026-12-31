@@ -451,10 +451,30 @@ func (e *Engine) PollPending(ctx context.Context, macID string, waitSeconds int)
 		cached.ToSign = bytes.Clone(ch.ToSign)
 		e.challenges[challengeKey{macID: macID, reqID: ch.RequestID}] = cached
 
-		keyID, keyLabel := e.findKeyByFingerprintLocked(ch.KeyFingerprint)
+		keyInfo, found := e.findKeyInfoByFingerprintLocked(ch.KeyFingerprint)
+		inspectAlgo := cached.Algorithm
+		keyID := ""
+		keyLabel := ""
+		algoMismatch := false
+		if found {
+			keyID = keyInfo.ID
+			keyLabel = keyInfo.Label
+			if cached.Algorithm != keyInfo.Algorithm {
+				inspectAlgo = keyInfo.Algorithm
+				algoMismatch = true
+			}
+		}
+		summary := inspect.Inspect(cached.ToSign, inspectAlgo, cached.KeyFingerprint)
+		if algoMismatch {
+			summary.HighRisk = true
+			summary.Warnings = append(summary.Warnings, fmt.Sprintf(
+				"Challenge algorithm %q does not match local key %s algorithm %q",
+				cached.Algorithm, keyInfo.ID, keyInfo.Algorithm,
+			))
+		}
 		views = append(views, PendingView{
 			Challenge: cached,
-			Summary:   inspect.Inspect(cached.ToSign, cached.Algorithm, cached.KeyFingerprint),
+			Summary:   summary,
 			KeyLabel:  keyLabel,
 			KeyID:     keyID,
 		})
@@ -574,18 +594,32 @@ func (e *Engine) ApproveWithKeyBytes(ctx context.Context, macID, reqID, keyID st
 		e.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrChallengeNotFound, reqID)
 	}
+	keyInfo, ok := e.findKeyInfoByFingerprintLocked(ch.KeyFingerprint)
+	if !ok {
+		e.mu.Unlock()
+		return fmt.Errorf("%w: fingerprint %s", ErrKeyNotFound, ch.KeyFingerprint)
+	}
 	ch.ToSign = bytes.Clone(ch.ToSign)
+	localKeyID := keyInfo.ID
+	localAlgo := keyInfo.Algorithm
 	e.mu.Unlock()
 
-	_, fp, err := crypto.PublicKeyFromPrivateEnvelope(ch.Algorithm, buf)
-	if err != nil {
-		return fmt.Errorf("signer: derive public key for %s: %w", keyID, err)
+	if keyID != "" && keyID != localKeyID {
+		return fmt.Errorf("%w: key id %q does not match registered key %q for fingerprint %s", ErrKeyMismatch, keyID, localKeyID, ch.KeyFingerprint)
 	}
-	if fp != ch.KeyFingerprint {
-		return fmt.Errorf("%w: key %s has %s, challenge requires %s", ErrKeyMismatch, keyID, fp, ch.KeyFingerprint)
+	if ch.Algorithm != localAlgo {
+		return fmt.Errorf("%w: challenge algorithm %q does not match local key %s algorithm %q", ErrKeyMismatch, ch.Algorithm, localKeyID, localAlgo)
 	}
 
-	sig, err := crypto.SignWithEnvelope(ch.Algorithm, buf, ch.ToSign)
+	_, fp, err := crypto.PublicKeyFromPrivateEnvelope(localAlgo, buf)
+	if err != nil {
+		return fmt.Errorf("signer: derive public key for %s: %w", localKeyID, err)
+	}
+	if fp != ch.KeyFingerprint {
+		return fmt.Errorf("%w: key %s has %s, challenge requires %s", ErrKeyMismatch, localKeyID, fp, ch.KeyFingerprint)
+	}
+
+	sig, err := crypto.SignWithEnvelope(localAlgo, buf, ch.ToSign)
 	clear(buf)
 	if err != nil {
 		return fmt.Errorf("signer: sign challenge %s: %w", reqID, err)

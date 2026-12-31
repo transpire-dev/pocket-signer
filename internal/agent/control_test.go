@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"net"
 	"os"
 	"strings"
@@ -928,5 +929,116 @@ func TestDaemonConcurrentStartCloseAndIncomingConnections(t *testing.T) {
 		}
 		wg.Wait()
 		_ = os.RemoveAll(dir)
+	}
+}
+
+func TestControlPairingRollsBackDeviceWhenListenSigningFails(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "ps-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	store, err := state.Open(dir)
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	memNet := transport.NewMemNetwork()
+	listenErr := errors.New("simulated signing listener startup failure")
+	d, err := agent.NewDaemon(agent.DaemonConfig{
+		Store: store,
+		ListenSigning: func(_ context.Context, _ []key.NodePublic, _ func(*transport.PeerConn)) (transport.Listener, error) {
+			return nil, listenErr
+		},
+		ListenPairing: func(_ context.Context, onConn func(*transport.PeerConn)) (transport.Listener, error) {
+			return memNet.ListenPairing(onConn)
+		},
+		MacName: "Test-Mac",
+	})
+	if err != nil {
+		t.Fatalf("NewDaemon: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := d.Start(ctx); err != nil {
+		cancel()
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = d.Close()
+	})
+
+	ctrl := agent.NewControlClient(d.ControlSocketPath())
+	sess, err := ctrl.StartPair(ctx, "Test-Mac", 5*time.Second)
+	if err != nil {
+		t.Fatalf("StartPair: %v", err)
+	}
+	parsed, err := protocol.ParsePairingURI(sess.PairingURI)
+	if err != nil {
+		t.Fatalf("ParsePairingURI: %v", err)
+	}
+
+	waitErrCh := make(chan error, 1)
+	go func() {
+		_, err := ctrl.WaitPair(ctx, sess.SessionID)
+		waitErrCh <- err
+	}()
+
+	phonePriv := key.NewNode()
+	kp := mustGenKey(t, crypto.AlgoEd25519)
+	conn, err := memNet.Dialer(phonePriv).Dial(ctx, parsed.Addr, protocol.PairingPort)
+	if err != nil {
+		t.Fatalf("dial pairing: %v", err)
+	}
+	defer conn.Close()
+
+	if err := protocol.WriteFrame(conn, protocol.PairRequest{
+		V:          protocol.Version,
+		Type:       protocol.TypePairRequest,
+		Token:      parsed.Token,
+		DeviceID:   "dev-rollback",
+		DeviceName: "Rollback iPhone",
+		Keys: []protocol.PublicKeyInfo{
+			{
+				ID:            "k1",
+				Label:         "k1",
+				Algorithm:     kp.Algorithm,
+				PublicKeyBlob: kp.PublicBlob,
+				Fingerprint:   kp.Fingerprint,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("write pair_request: %v", err)
+	}
+
+	msgType, _, err := protocol.ReadEnvelope(conn)
+	if err != nil {
+		t.Fatalf("read response envelope: %v", err)
+	}
+	if msgType == protocol.TypePairResponse {
+		t.Fatal("received PairResponse when ListenSigning failed; expected TypeError")
+	}
+	if msgType != protocol.TypeError {
+		t.Fatalf("response type = %q, want %q", msgType, protocol.TypeError)
+	}
+
+	select {
+	case err := <-waitErrCh:
+		if err == nil {
+			t.Fatal("WaitPair succeeded despite ListenSigning failure")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for WaitPair error")
+	}
+
+	devs, err := store.ListDevices()
+	if err != nil {
+		t.Fatalf("store.ListDevices: %v", err)
+	}
+	if len(devs) != 0 {
+		t.Fatalf("device was left persisted after ListenSigning failure: %+v", devs)
 	}
 }

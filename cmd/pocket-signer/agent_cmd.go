@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"io"
@@ -99,6 +101,7 @@ func cmdAgent(defaultDir string, args []string, stdout, stderr io.Writer) error 
 		PushFactory: push.ForDevice,
 		SignTimeout: time.Duration(cfg.SignTimeoutSeconds) * time.Second,
 		Logf:        redactedLogf,
+		MacID:       deriveMacID(serverID.Private.Public()),
 		MacName:     *macName,
 	})
 	if err != nil {
@@ -116,4 +119,10 @@ func cmdAgent(defaultDir string, args []string, stdout, stderr io.Writer) error 
 
 	<-ctx.Done()
 	return daemon.Close()
+}
+
+func deriveMacID(pub key.NodePublic) string {
+	raw := pub.Raw32()
+	sum := sha256.Sum256(raw[:])
+	return "mac-" + hex.EncodeToString(sum[:8])
 }
