@@ -64,6 +64,7 @@ type pairSession struct {
 	mu       sync.Mutex
 	listener transport.Listener
 	claimed  bool
+	finished bool
 	done     chan struct{}
 	result   pairResult
 	timer    *time.Timer
@@ -72,13 +73,7 @@ type pairSession struct {
 func (s *pairSession) tryClaim() bool {
 	var timer *time.Timer
 	s.mu.Lock()
-	select {
-	case <-s.done:
-		s.mu.Unlock()
-		return false
-	default:
-	}
-	if s.claimed {
+	if s.finished || s.claimed {
 		s.mu.Unlock()
 		return false
 	}
@@ -97,27 +92,22 @@ func (s *pairSession) expire(err error) {
 	var l transport.Listener
 
 	s.mu.Lock()
-	select {
-	case <-s.done:
-		s.mu.Unlock()
-		return
-	default:
-	}
-	if s.claimed {
+	if s.finished || s.claimed {
 		s.mu.Unlock()
 		return
 	}
 	s.claimed = true
+	s.finished = true
 	s.result = pairResult{err: err}
 	s.timer = nil
 	l = s.listener
 	s.listener = nil
-	close(s.done)
 	s.mu.Unlock()
 
 	if l != nil {
 		_ = l.Close()
 	}
+	close(s.done)
 }
 
 func (s *pairSession) finish(dev *state.Device, err error) {
@@ -125,19 +115,17 @@ func (s *pairSession) finish(dev *state.Device, err error) {
 	var l transport.Listener
 
 	s.mu.Lock()
-	select {
-	case <-s.done:
+	if s.finished {
 		s.mu.Unlock()
 		return
-	default:
-		s.claimed = true
-		s.result = pairResult{dev: dev, err: err}
-		timer = s.timer
-		s.timer = nil
-		l = s.listener
-		s.listener = nil
-		close(s.done)
 	}
+	s.claimed = true
+	s.finished = true
+	s.result = pairResult{dev: dev, err: err}
+	timer = s.timer
+	s.timer = nil
+	l = s.listener
+	s.listener = nil
 	s.mu.Unlock()
 
 	if timer != nil {
@@ -146,6 +134,7 @@ func (s *pairSession) finish(dev *state.Device, err error) {
 	if l != nil {
 		_ = l.Close()
 	}
+	close(s.done)
 }
 
 // Daemon runs the Mac SSH agent socket, control IPC socket, pending signing broker,
@@ -1017,6 +1006,7 @@ func waitPeerClose(conn *transport.PeerConn, timeout time.Duration) {
 		_ = cw.CloseWrite()
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
 	var buf [1]byte
 	_, _ = conn.Read(buf[:])
 }
