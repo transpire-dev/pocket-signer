@@ -665,3 +665,91 @@ func TestEngineConcurrentAccess(t *testing.T) {
 		t.Fatalf("ListKeys len = %d, want 6", len(keys))
 	}
 }
+
+func TestSubmitPrecomputedSignatureVerifiesLocally(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	mac := startTestMac(t)
+	phoneDir := filepath.Join(t.TempDir(), "phone")
+	eng, err := signer.NewEngine(phoneDir, nil, func(k key.NodePrivate) (transport.Dialer, error) {
+		return mac.net.Dialer(k), nil
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	kp, err := crypto.GenerateKey(crypto.AlgoP384)
+	if err != nil {
+		t.Fatalf("crypto.GenerateKey: %v", err)
+	}
+	meta := protocol.PublicKeyInfo{
+		ID:            "swift-p384",
+		Label:         "SE P-384",
+		Algorithm:     kp.Algorithm,
+		PublicKeyBlob: kp.PublicBlob,
+		Fingerprint:   kp.Fingerprint,
+	}
+	if err := eng.RegisterKeyMetadata(meta); err != nil {
+		t.Fatalf("RegisterKeyMetadata: %v", err)
+	}
+
+	paired := pairPhone(t, ctx, mac, eng, "iPhone SE", "")
+	sshClient, closeClient := mac.dialSSHAgent(t)
+	defer closeClient()
+
+	toSign := buildSSHUserAuthPayload(t, "carol", kp.PublicBlob, kp.Algorithm)
+	type signRes struct {
+		sig *ssh.Signature
+		err error
+	}
+	resCh := make(chan signRes, 1)
+	go func() {
+		sig, err := sshClient.Sign(rawPublicKey{format: kp.Algorithm, blob: kp.PublicBlob}, toSign)
+		resCh <- signRes{sig: sig, err: err}
+	}()
+
+	views, err := eng.PollPending(ctx, paired.ID, 5)
+	if err != nil || len(views) != 1 {
+		t.Fatalf("PollPending = %d, %v; want 1", len(views), err)
+	}
+	reqID := views[0].Challenge.RequestID
+
+	ch, err := eng.GetPendingChallenge(paired.ID, reqID)
+	if err != nil {
+		t.Fatalf("GetPendingChallenge: %v", err)
+	}
+	if !bytes.Equal(ch.ToSign, toSign) {
+		t.Fatal("GetPendingChallenge ToSign mismatch")
+	}
+	foundKey, ok := eng.FindKeyByFingerprint(ch.KeyFingerprint)
+	if !ok || foundKey.ID != meta.ID {
+		t.Fatalf("FindKeyByFingerprint = (%+v, %v), want %s", foundKey, ok, meta.ID)
+	}
+
+	// Tampered signature must fail local verification and leave challenge cached.
+	badSig, err := crypto.SignWithEnvelope(kp.Algorithm, kp.PrivateEnvelope, []byte("wrong payload"))
+	if err != nil {
+		t.Fatalf("SignWithEnvelope bad: %v", err)
+	}
+	if err := eng.SubmitPrecomputedSignature(ctx, paired.ID, reqID, badSig); err == nil {
+		t.Fatal("SubmitPrecomputedSignature accepted invalid signature, want error")
+	}
+
+	// Valid signature must pass local verification and satisfy ssh-agent.
+	goodSig, err := crypto.SignWithEnvelope(kp.Algorithm, kp.PrivateEnvelope, ch.ToSign)
+	if err != nil {
+		t.Fatalf("SignWithEnvelope good: %v", err)
+	}
+	if err := eng.SubmitPrecomputedSignature(ctx, paired.ID, reqID, goodSig); err != nil {
+		t.Fatalf("SubmitPrecomputedSignature: %v", err)
+	}
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("sshAgent.Sign: %v", res.err)
+	}
+	if err := crypto.VerifySignature(kp.PublicBlob, toSign, res.sig); err != nil {
+		t.Fatalf("VerifySignature: %v", err)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
 	"pocketsigner.org/internal/crypto"
@@ -462,6 +463,90 @@ func (e *Engine) PollPending(ctx context.Context, macID string, waitSeconds int)
 	return views, nil
 }
 
+// GetPendingChallenge returns a copy of the cached pending challenge for (macID, reqID).
+func (e *Engine) GetPendingChallenge(macID, reqID string) (protocol.SignChallenge, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if _, ok := e.findMacLocked(macID); !ok {
+		return protocol.SignChallenge{}, fmt.Errorf("%w: %s", ErrMacNotFound, macID)
+	}
+	ch, ok := e.challenges[challengeKey{macID: macID, reqID: reqID}]
+	if !ok {
+		return protocol.SignChallenge{}, fmt.Errorf("%w: %s", ErrChallengeNotFound, reqID)
+	}
+	ch.ToSign = bytes.Clone(ch.ToSign)
+	return ch, nil
+}
+
+// FindKeyByFingerprint returns a copy of the registered public key matching fingerprint.
+func (e *Engine) FindKeyByFingerprint(fingerprint string) (protocol.PublicKeyInfo, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	k, ok := e.findKeyInfoByFingerprintLocked(fingerprint)
+	if !ok {
+		return protocol.PublicKeyInfo{}, false
+	}
+	return clonePublicKeyInfo(k), true
+}
+
+// SubmitPrecomputedSignature cryptographically verifies sig against the local key's
+// public key blob for the cached challenge before submitting the approval to macID.
+func (e *Engine) SubmitPrecomputedSignature(ctx context.Context, macID, reqID string, sig *ssh.Signature) error {
+	if sig == nil {
+		return errors.New("signer: signature must not be nil")
+	}
+
+	e.mu.Lock()
+	mac, ok := e.findMacLocked(macID)
+	if !ok {
+		e.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrMacNotFound, macID)
+	}
+	ch, ok := e.challenges[challengeKey{macID: macID, reqID: reqID}]
+	if !ok {
+		e.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrChallengeNotFound, reqID)
+	}
+	keyInfo, ok := e.findKeyInfoByFingerprintLocked(ch.KeyFingerprint)
+	if !ok {
+		e.mu.Unlock()
+		return fmt.Errorf("%w: fingerprint %s", ErrKeyNotFound, ch.KeyFingerprint)
+	}
+	toSign := bytes.Clone(ch.ToSign)
+	pubBlob := bytes.Clone(keyInfo.PublicKeyBlob)
+	e.mu.Unlock()
+
+	if err := crypto.VerifySignature(pubBlob, toSign, sig); err != nil {
+		return fmt.Errorf("signer: verify precomputed signature for %s: %w", reqID, err)
+	}
+
+	req := protocol.SubmitDecisionRequest{
+		V:               protocol.Version,
+		Type:            protocol.TypeSubmitDecisionRequest,
+		RequestID:       reqID,
+		Approved:        true,
+		SignatureFormat: sig.Format,
+		SignatureBlob:   bytes.Clone(sig.Blob),
+	}
+	var resp protocol.SubmitDecisionResponse
+	if err := e.roundTrip(ctx, mac.SigningAddr, protocol.SigningPort, req, protocol.TypeSubmitDecisionResponse, &resp); err != nil {
+		return err
+	}
+
+	e.mu.Lock()
+	delete(e.challenges, challengeKey{macID: macID, reqID: reqID})
+	e.mu.Unlock()
+
+	if !resp.Accepted {
+		if resp.Error != "" {
+			return fmt.Errorf("signer: approval rejected by mac: %s", resp.Error)
+		}
+		return errors.New("signer: approval rejected by mac")
+	}
+	return nil
+}
+
 // ApproveWithKeyBytes verifies envelope matches the cached challenge's key fingerprint,
 // signs the challenge using a zeroized local copy of envelope, and submits the approval.
 func (e *Engine) ApproveWithKeyBytes(ctx context.Context, macID, reqID, keyID string, envelope []byte) error {
@@ -648,12 +733,19 @@ func (e *Engine) findMacLocked(macID string) (PairedMac, bool) {
 }
 
 func (e *Engine) findKeyByFingerprintLocked(fp string) (keyID, label string) {
-	for _, k := range e.state.Keys {
-		if k.Fingerprint == fp {
-			return k.ID, k.Label
-		}
+	if k, ok := e.findKeyInfoByFingerprintLocked(fp); ok {
+		return k.ID, k.Label
 	}
 	return "", ""
+}
+
+func (e *Engine) findKeyInfoByFingerprintLocked(fp string) (protocol.PublicKeyInfo, bool) {
+	for _, k := range e.state.Keys {
+		if k.Fingerprint == fp {
+			return k, true
+		}
+	}
+	return protocol.PublicKeyInfo{}, false
 }
 
 func clonePublicKeyInfo(k protocol.PublicKeyInfo) protocol.PublicKeyInfo {

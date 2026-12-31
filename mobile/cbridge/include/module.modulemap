@@ -1,0 +1,4 @@
+module PocketSignerCore {
+    header "pocketsigner.h"
+    export *
+}
