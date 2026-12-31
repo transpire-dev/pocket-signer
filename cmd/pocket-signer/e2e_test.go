@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -214,6 +215,23 @@ func setupE2E(t *testing.T, algos []string) *e2eEnv {
 		keys:      keys,
 		cancel:    cancel,
 	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func runCLI(t *testing.T, args ...string) (int, string, string) {
@@ -786,6 +804,12 @@ func TestE2EDeviceRevocationAndManagementCLI(t *testing.T) {
 	}
 
 	// Signing with the revoked key is refused immediately.
+	// Capture ServeAgent's standard-logger line for the intentional failure.
+	var agentLog syncBuffer
+	origLogOut := log.Writer()
+	log.SetOutput(&agentLog)
+	defer log.SetOutput(origLogOut)
+
 	conn, err := net.Dial("unix", env.agentSock)
 	if err != nil {
 		t.Fatalf("dial agent.sock: %v", err)
@@ -794,6 +818,9 @@ func TestE2EDeviceRevocationAndManagementCLI(t *testing.T) {
 	agentClient := sshagent.NewClient(conn)
 	if _, err := agentClient.SignWithFlags(&sshagent.Key{Format: ki.Algorithm, Blob: ki.PublicBlob}, []byte("should fail"), 0); err == nil {
 		t.Fatalf("expected SignWithFlags to fail for revoked key, got nil error")
+	}
+	if gotLog := agentLog.String(); !strings.Contains(gotLog, "agent: unknown or revoked key") {
+		t.Fatalf("expected ServeAgent log to contain %q, got %q", "agent: unknown or revoked key", gotLog)
 	}
 }
 
@@ -880,7 +907,7 @@ func TestE2EPairCLIAndOfflineStatus(t *testing.T) {
 
 	// Capture URI written by `pair` in real time using a pipe.
 	pr, pw := io.Pipe()
-	var stdoutBuf, stderrBuf bytes.Buffer
+	var stdoutBuf, stderrBuf syncBuffer
 	cliDone := make(chan int, 1)
 	go func() {
 		mw := io.MultiWriter(pw, &stdoutBuf)
@@ -910,9 +937,15 @@ func TestE2EPairCLIAndOfflineStatus(t *testing.T) {
 			break
 		}
 	}
-	go func() { _, _ = io.Copy(io.Discard, pr) }()
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		_, _ = io.Copy(io.Discard, pr)
+	}()
 
 	if uri == "" {
+		<-drainDone
+		<-cliDone
 		t.Fatalf("pair CLI did not output pocketsigner:// URI; stdout=%s stderr=%s", stdoutBuf.String(), stderrBuf.String())
 	}
 	if _, err := eng.Pair(ctx, uri, "CLI Paired Phone", ""); err != nil {
