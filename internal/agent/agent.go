@@ -1,0 +1,195 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+	sshagent "golang.org/x/crypto/ssh/agent"
+
+	"pocketsigner.org/internal/crypto"
+	"pocketsigner.org/internal/push"
+	"pocketsigner.org/internal/state"
+)
+
+const wakeTimeout = 10 * time.Second
+
+var errAgentReadOnly = errors.New("pocket-signer agent is read-only; keys are managed on paired devices")
+
+type sshAgent struct {
+	daemon *Daemon
+}
+
+var _ sshagent.ExtendedAgent = (*sshAgent)(nil)
+
+// List returns non-expired ephemeral certificates followed by cached public keys
+// from all active (non-revoked) paired devices without waking any phone.
+func (a *sshAgent) List() ([]*sshagent.Key, error) {
+	keys := a.daemon.ephemeral.List()
+
+	devs, err := a.daemon.store.ActiveDevices()
+	if err != nil {
+		return nil, fmt.Errorf("agent: load active devices: %w", err)
+	}
+	for _, dev := range devs {
+		for _, ki := range dev.Keys {
+			format := ki.Algorithm
+			if format == "" {
+				parsedAlgo, _, err := crypto.ParsePublicKeyBlob(ki.PublicKeyBlob)
+				if err != nil {
+					continue
+				}
+				format = parsedAlgo
+			}
+			comment := ki.Label
+			if comment == "" {
+				comment = dev.Name
+			}
+			keys = append(keys, &sshagent.Key{
+				Format:  format,
+				Blob:    bytes.Clone(ki.PublicKeyBlob),
+				Comment: comment,
+			})
+		}
+	}
+	return keys, nil
+}
+
+func (a *sshAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, error) {
+	return a.SignWithFlags(key, data, 0)
+}
+
+func (a *sshAgent) SignWithFlags(pubKey ssh.PublicKey, data []byte, flags sshagent.SignatureFlags) (*ssh.Signature, error) {
+	if pubKey == nil {
+		return nil, errors.New("agent: public key is nil")
+	}
+	pubBlob := pubKey.Marshal()
+
+	// 1. Local ephemeral certificate fast path (zero phone wake-ups).
+	if sig, found, err := a.daemon.ephemeral.Sign(pubBlob, data); found {
+		if err != nil {
+			return nil, err
+		}
+		return sig, nil
+	}
+
+	// 2. Look up owning active phone device.
+	dev, keyInfo, ok := a.daemon.store.FindKeyOwner(pubBlob)
+	if !ok {
+		return nil, errors.New("agent: unknown or revoked key")
+	}
+
+	cfg, err := a.daemon.store.LoadConfig()
+	if err != nil {
+		return nil, fmt.Errorf("agent: load config: %w", err)
+	}
+	timeout := time.Duration(cfg.SignTimeoutSeconds) * time.Second
+	if timeout <= 0 {
+		timeout = state.DefaultSignTimeoutSeconds * time.Second
+	}
+	if a.daemon.signTimeout > 0 {
+		timeout = a.daemon.signTimeout
+	}
+
+	req, err := a.daemon.broker.Enqueue(
+		dev.NodePublic,
+		keyInfo.Fingerprint,
+		keyInfo.Algorithm,
+		keyInfo.PublicKeyBlob,
+		data,
+		uint32(flags),
+		timeout,
+		"",
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// 3. Best-effort asynchronous wake-up push notification. Failure never cancels signing.
+	a.daemon.triggerWake(cfg, *dev, req.ID)
+
+	// 4. Wait for phone decision, timeout, or daemon shutdown.
+	sig, err := a.daemon.broker.Wait(a.daemon.runCtx(), req)
+	if err != nil {
+		return nil, err
+	}
+
+	// 5. Defense-in-depth cryptographic verification before returning to SSH client.
+	if err := crypto.VerifySignature(keyInfo.PublicKeyBlob, data, sig); err != nil {
+		return nil, fmt.Errorf("agent: signature verification failed: %w", err)
+	}
+	return sig, nil
+}
+
+func (a *sshAgent) Add(sshagent.AddedKey) error {
+	return errAgentReadOnly
+}
+
+func (a *sshAgent) Remove(ssh.PublicKey) error {
+	return errAgentReadOnly
+}
+
+func (a *sshAgent) RemoveAll() error {
+	return errAgentReadOnly
+}
+
+func (a *sshAgent) Lock([]byte) error {
+	return errAgentReadOnly
+}
+
+func (a *sshAgent) Unlock([]byte) error {
+	return errAgentReadOnly
+}
+
+func (a *sshAgent) Extension(string, []byte) ([]byte, error) {
+	return nil, sshagent.ErrExtensionUnsupported
+}
+
+func (a *sshAgent) Signers() ([]ssh.Signer, error) {
+	keys, err := a.List()
+	if err != nil {
+		return nil, err
+	}
+	signers := make([]ssh.Signer, 0, len(keys))
+	for _, k := range keys {
+		signers = append(signers, &agentKeySigner{agent: a, key: k})
+	}
+	return signers, nil
+}
+
+type agentKeySigner struct {
+	agent *sshAgent
+	key   *sshagent.Key
+}
+
+func (s *agentKeySigner) PublicKey() ssh.PublicKey {
+	return s.key
+}
+
+func (s *agentKeySigner) Sign(_ io.Reader, data []byte) (*ssh.Signature, error) {
+	return s.agent.SignWithFlags(s.key, data, 0)
+}
+
+func (d *Daemon) triggerWake(cfg state.Config, dev state.Device, reqID string) {
+	notifier, err := d.pushFactory(cfg, dev)
+	if err != nil {
+		d.logf("agent: create push notifier for device %s: %v", dev.ID, err)
+		return
+	}
+	if notifier == nil {
+		return
+	}
+	d.wg.Add(1)
+	go func(n push.Notifier) {
+		defer d.wg.Done()
+		wakeCtx, cancel := context.WithTimeout(d.runCtx(), wakeTimeout)
+		defer cancel()
+		if err := n.Wake(wakeCtx, reqID); err != nil {
+			d.logf("agent: push wake failed for device %s (request %s): %v", dev.ID, reqID, err)
+		}
+	}(notifier)
+}
