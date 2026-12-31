@@ -126,9 +126,6 @@ private struct KeyRowView: View {
                 Spacer()
                 StorageBackendBadge(backend: backend)
                 Menu {
-                    Button(action: onCopyPublicKey) {
-                        Label("Copy authorized_keys Line", systemImage: "doc.on.doc")
-                    }
                     Button(action: onRename) {
                         Label("Rename Key…", systemImage: "pencil")
                     }
