@@ -83,6 +83,14 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# Validate OUTPUT_PATH before touching the filesystem.
+OUTPUT_PATH="${OUTPUT_PATH%/}"
+OUTPUT_BASE="$(basename -- "${OUTPUT_PATH}")"
+if [[ -z "${OUTPUT_PATH}" || "${OUTPUT_BASE}" != *.xcframework || "${OUTPUT_BASE}" == ".xcframework" ]]; then
+    echo "error: --output must be a non-empty path ending in <name>.xcframework (got: '${OUTPUT_PATH}')" >&2
+    exit 2
+fi
+
 require_cmd() {
     if ! command -v "$1" >/dev/null 2>&1; then
         echo "error: required command '$1' not found in PATH" >&2
@@ -157,12 +165,12 @@ build_slice() {
     mkdir -p "${out_dir}"
     echo "Building ${slice_name} (GOOS=ios GOARCH=arm64)..."
 
-    # Wrap clang so Go's cgo invocations always pass the exact SDK and deployment target.
+    # Wrap clang with printf '%q' quoting so SDK/Xcode paths containing spaces work safely.
     local cc_wrapper="${out_dir}/cc-wrapper.sh"
-    cat >"${cc_wrapper}" <<WRAPPER
-#!/usr/bin/env bash
-exec "${cc_path}" -isysroot "${sdk_path}" -arch arm64 "${min_flag}" "\$@"
-WRAPPER
+    {
+        printf '#!/usr/bin/env bash\n'
+        printf 'exec %q -isysroot %q -arch arm64 %q "$@"\n' "${cc_path}" "${sdk_path}" "${min_flag}"
+    } >"${cc_wrapper}"
     chmod +x "${cc_wrapper}"
 
     (
@@ -172,8 +180,6 @@ WRAPPER
             GOARCH=arm64 \
             CGO_ENABLED=1 \
             CC="${cc_wrapper}" \
-            CGO_CFLAGS="-isysroot ${sdk_path} -arch arm64 ${min_flag}" \
-            CGO_LDFLAGS="-isysroot ${sdk_path} -arch arm64 ${min_flag}" \
             go build \
                 -buildmode=c-archive \
                 -tags "${BUILD_TAGS}" \
@@ -219,16 +225,18 @@ WRAPPER
 build_slice "ios-arm64" "${IPHONEOS_SDK}" "${IPHONEOS_CC}" "-miphoneos-version-min=${MIN_IOS_VERSION}"
 build_slice "ios-arm64-simulator" "${SIM_SDK}" "${SIM_CC}" "-mios-simulator-version-min=${MIN_IOS_VERSION}"
 
-mkdir -p "$(dirname "${OUTPUT_PATH}")"
-rm -rf "${OUTPUT_PATH}"
-
-echo "Packaging $(basename "${OUTPUT_PATH}")..."
+STAGED_OUTPUT="${WORK_DIR}/PocketSignerCore.xcframework"
+echo "Packaging ${OUTPUT_BASE}..."
 run_logged xcodebuild -create-xcframework \
     -library "${WORK_DIR}/ios-arm64/libpocketsigner.a" \
     -headers "${HEADERS_STAGE}" \
     -library "${WORK_DIR}/ios-arm64-simulator/libpocketsigner.a" \
     -headers "${HEADERS_STAGE}" \
-    -output "${OUTPUT_PATH}"
+    -output "${STAGED_OUTPUT}"
+
+mkdir -p "$(dirname "${OUTPUT_PATH}")"
+rm -rf "${OUTPUT_PATH}"
+mv "${STAGED_OUTPUT}" "${OUTPUT_PATH}"
 
 echo "Built ${OUTPUT_PATH}:"
 for slice_dir in "${OUTPUT_PATH}"/ios-*; do

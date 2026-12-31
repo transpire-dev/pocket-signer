@@ -701,9 +701,12 @@ func TestMobileBridgeEndToEnd(t *testing.T) {
 		}
 	})
 
-	// 7. Go-signed ssh-mldsa44-ed25519 via ApproveWithKey.
+	// 7. Go-signed ssh-mldsa44-ed25519 via ApproveWithKey (and PrepareSwiftSign must reject non-Swift algo).
 	t.Run("approve_with_key_mldsa44_ed25519", func(t *testing.T) {
 		v, toSign, resCh := triggerAndPoll(t, mldsa44Gen.KeyInfo, "deploy")
+		if _, err := PrepareSwiftSign(paired.ID, v.Challenge.RequestID); err == nil {
+			t.Fatal("PrepareSwiftSign accepted non-Swift algorithm ssh-mldsa44-ed25519, want error")
+		}
 		envCopy := bytes.Clone(mldsa44Env)
 		if err := ApproveWithKey(paired.ID, v.Challenge.RequestID, mldsa44Gen.KeyInfo.ID, envCopy); err != nil {
 			t.Fatalf("ApproveWithKey: %v", err)
@@ -825,6 +828,126 @@ func TestMobileBridgeErrorPaths(t *testing.T) {
 	}
 	if rawSummary.Kind != inspect.KindUnknownRaw || !rawSummary.HighRisk {
 		t.Fatalf("unexpected unknown Summary: %+v", rawSummary)
+	}
+}
+
+func TestPrepareSwiftSignRejectsAlgorithmMismatchOracle(t *testing.T) {
+	resetForTest()
+	t.Cleanup(resetForTest)
+
+	mem := transport.NewMemNetwork()
+	stateDir := filepath.Join(t.TempDir(), "phone")
+	if err := initWithDialerFactory(stateDir, func(k key.NodePrivate) (transport.Dialer, error) {
+		return mem.Dialer(k), nil
+	}); err != nil {
+		t.Fatalf("initWithDialerFactory: %v", err)
+	}
+
+	compMLDSA, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatalf("mldsa.GenerateKey: %v", err)
+	}
+	compP384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatalf("ecdsa.GenerateKey: %v", err)
+	}
+	compP384SEC1, _ := compP384.PublicKey.Bytes()
+	compInfoJSON, err := RegisterRawPublicKey(mustMarshalJSON(t, RegisterRawPublicKeyRequest{
+		Algorithm:    crypto.AlgoMLDSA87P384,
+		Label:        "Composite Oracle Guard",
+		ECDSASEC1B64: base64.StdEncoding.EncodeToString(compP384SEC1),
+		MLDSA87PKB64: base64.StdEncoding.EncodeToString(compMLDSA.PublicKey().Bytes()),
+	}))
+	if err != nil {
+		t.Fatalf("RegisterRawPublicKey: %v", err)
+	}
+	var compInfo protocol.PublicKeyInfo
+	if err := json.Unmarshal(compInfoJSON, &compInfo); err != nil {
+		t.Fatalf("unmarshal compInfo: %v", err)
+	}
+
+	// Rogue Mac sends a challenge claiming ecdsa-sha2-nistp384 for our ssh-mldsa87-p384 key.
+	spoofed := protocol.SignChallenge{
+		RequestID:      "req-downgrade",
+		KeyFingerprint: compInfo.Fingerprint,
+		Algorithm:      crypto.AlgoP384,
+		ToSign:         []byte("cross-protocol-oracle-attempt"),
+		CreatedAt:      time.Now().UTC(),
+		ExpiresAt:      time.Now().UTC().Add(time.Minute),
+	}
+
+	var signingAddr string
+	signingListener, err := mem.Listen([]key.NodePublic{key.NewNode().Public()}, func(pc *transport.PeerConn) {
+		defer pc.Close()
+		msgType, _, err := protocol.ReadEnvelope(pc)
+		if err != nil {
+			return
+		}
+		if msgType == protocol.TypePollPendingRequest {
+			_ = protocol.WriteFrame(pc, protocol.PollPendingResponse{
+				V:        protocol.Version,
+				Type:     protocol.TypePollPendingResponse,
+				Requests: []protocol.SignChallenge{spoofed},
+			})
+		}
+	})
+	if err != nil {
+		t.Fatalf("mem.Listen: %v", err)
+	}
+	t.Cleanup(func() { _ = signingListener.Close() })
+	signingAddr = signingListener.Addr()
+
+	pairingListener, err := mem.ListenPairing(func(pc *transport.PeerConn) {
+		defer pc.Close()
+		msgType, _, err := protocol.ReadEnvelope(pc)
+		if err != nil || msgType != protocol.TypePairRequest {
+			return
+		}
+		signingListener.AllowClient(pc.PeerKey)
+		_ = protocol.WriteFrame(pc, protocol.PairResponse{
+			V:           protocol.Version,
+			Type:        protocol.TypePairResponse,
+			MacID:       "rogue-mac-oracle",
+			MacName:     "Rogue Mac",
+			SigningAddr: signingAddr,
+		})
+	})
+	if err != nil {
+		t.Fatalf("mem.ListenPairing: %v", err)
+	}
+	t.Cleanup(func() { _ = pairingListener.Close() })
+
+	uri, err := protocol.FormatPairingURI(protocol.PairingURI{
+		Version: protocol.Version,
+		Addr:    pairingListener.Addr(),
+		Token:   "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		Name:    "Rogue Mac",
+	})
+	if err != nil {
+		t.Fatalf("FormatPairingURI: %v", err)
+	}
+	pairedJSON, err := Pair(uri, "iPhone", "")
+	if err != nil {
+		t.Fatalf("Pair: %v", err)
+	}
+	var paired signer.PairedMac
+	_ = json.Unmarshal(pairedJSON, &paired)
+
+	if _, err := PollPending(paired.ID, 1); err != nil {
+		t.Fatalf("PollPending: %v", err)
+	}
+
+	if _, err := PrepareSwiftSign(paired.ID, spoofed.RequestID); !errors.Is(err, signer.ErrKeyMismatch) {
+		t.Fatalf("PrepareSwiftSign(spoofed algo) err = %v, want ErrKeyMismatch", err)
+	}
+
+	// Even if Swift bypassed PrepareSwiftSign and submitted a P-384 DER sig, ApproveWithSwiftSignature must reject it.
+	digest := sha512.Sum384(spoofed.ToSign)
+	derSig, _ := ecdsa.SignASN1(rand.Reader, compP384, digest[:])
+	if err := ApproveWithSwiftSignature(paired.ID, spoofed.RequestID, mustMarshalJSON(t, SwiftSignatureInput{
+		ECDSADERB64: base64.StdEncoding.EncodeToString(derSig),
+	})); !errors.Is(err, signer.ErrKeyMismatch) {
+		t.Fatalf("ApproveWithSwiftSignature(spoofed algo) err = %v, want ErrKeyMismatch", err)
 	}
 }
 

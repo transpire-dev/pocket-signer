@@ -311,6 +311,15 @@ func PollPending(macID string, waitSeconds int) ([]byte, error) {
 	return json.Marshal(views)
 }
 
+func isSwiftSignableAlgorithm(algo string) bool {
+	switch algo {
+	case crypto.AlgoP384, crypto.AlgoP521, crypto.AlgoMLDSA87P384:
+		return true
+	default:
+		return false
+	}
+}
+
 // PrepareSwiftSign returns the challenge bytes and domain-separated inputs needed for
 // Swift to sign natively in Secure Enclave / CryptoKit.
 func PrepareSwiftSign(macID, reqID string) ([]byte, error) {
@@ -326,15 +335,21 @@ func PrepareSwiftSign(macID, reqID string) ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: fingerprint %s", signer.ErrKeyNotFound, ch.KeyFingerprint)
 	}
+	if ch.Algorithm != keyInfo.Algorithm {
+		return nil, fmt.Errorf("%w: challenge algorithm %q does not match local key %s algorithm %q", signer.ErrKeyMismatch, ch.Algorithm, keyInfo.ID, keyInfo.Algorithm)
+	}
+	if !isSwiftSignableAlgorithm(keyInfo.Algorithm) {
+		return nil, fmt.Errorf("mobile: algorithm %q is not Swift-signable; use ApproveWithKey", keyInfo.Algorithm)
+	}
 
 	payload := SwiftSignPayload{
 		RequestID:      ch.RequestID,
-		Algorithm:      ch.Algorithm,
+		Algorithm:      keyInfo.Algorithm,
 		KeyID:          keyInfo.ID,
 		KeyFingerprint: ch.KeyFingerprint,
 		ToSignB64:      base64.StdEncoding.EncodeToString(ch.ToSign),
 	}
-	if ch.Algorithm == crypto.AlgoMLDSA87P384 {
+	if keyInfo.Algorithm == crypto.AlgoMLDSA87P384 {
 		mPrime := crypto.CompositeMLDSA87P384Representative(ch.ToSign)
 		payload.MPrimeB64 = base64.StdEncoding.EncodeToString(mPrime)
 		payload.MLDSAContext = crypto.MLDSA87P384Context
@@ -354,6 +369,16 @@ func ApproveWithSwiftSignature(macID, reqID string, sigJSON []byte) error {
 	if err != nil {
 		return err
 	}
+	keyInfo, ok := eng.FindKeyByFingerprint(ch.KeyFingerprint)
+	if !ok {
+		return fmt.Errorf("%w: fingerprint %s", signer.ErrKeyNotFound, ch.KeyFingerprint)
+	}
+	if ch.Algorithm != keyInfo.Algorithm {
+		return fmt.Errorf("%w: challenge algorithm %q does not match local key %s algorithm %q", signer.ErrKeyMismatch, ch.Algorithm, keyInfo.ID, keyInfo.Algorithm)
+	}
+	if !isSwiftSignableAlgorithm(keyInfo.Algorithm) {
+		return fmt.Errorf("mobile: algorithm %q is not Swift-signable; use ApproveWithKey", keyInfo.Algorithm)
+	}
 
 	var in SwiftSignatureInput
 	if err := json.Unmarshal(sigJSON, &in); err != nil {
@@ -372,7 +397,7 @@ func ApproveWithSwiftSignature(macID, reqID string, sigJSON []byte) error {
 		return err
 	}
 
-	sig, err := crypto.AssembleSwiftSignature(ch.Algorithm, ecdsaDER, ecdsaRawRS, mldsa87Sig)
+	sig, err := crypto.AssembleSwiftSignature(keyInfo.Algorithm, ecdsaDER, ecdsaRawRS, mldsa87Sig)
 	if err != nil {
 		return fmt.Errorf("mobile: assemble swift signature: %w", err)
 	}

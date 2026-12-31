@@ -515,8 +515,17 @@ func (e *Engine) SubmitPrecomputedSignature(ctx context.Context, macID, reqID st
 	}
 	toSign := bytes.Clone(ch.ToSign)
 	pubBlob := bytes.Clone(keyInfo.PublicKeyBlob)
+	keyID := keyInfo.ID
+	keyAlgo := keyInfo.Algorithm
+	chAlgo := ch.Algorithm
 	e.mu.Unlock()
 
+	if chAlgo != keyAlgo {
+		return fmt.Errorf("%w: challenge algorithm %q does not match local key %s algorithm %q", ErrKeyMismatch, chAlgo, keyID, keyAlgo)
+	}
+	if sig.Format != keyAlgo {
+		return fmt.Errorf("%w: signature format %q does not match local key %s algorithm %q", ErrKeyMismatch, sig.Format, keyID, keyAlgo)
+	}
 	if err := crypto.VerifySignature(pubBlob, toSign, sig); err != nil {
 		return fmt.Errorf("signer: verify precomputed signature for %s: %w", reqID, err)
 	}
