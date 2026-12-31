@@ -9,93 +9,109 @@ struct ApproveView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if appState.hosts.isEmpty {
-                    if appState.history.isEmpty {
-                        ContentUnavailableView(
-                            "No Paired Macs",
-                            systemImage: "desktopcomputer.trianglebadge.exclamationmark",
-                            description: Text("Pair with your Mac in the Macs tab to receive SSH and certificate signing requests.")
-                        )
-                    } else {
-                        ScrollView {
-                            VStack(spacing: 16) {
-                                ContentUnavailableView(
-                                    "No Paired Macs",
-                                    systemImage: "desktopcomputer.trianglebadge.exclamationmark",
-                                    description: Text("Pair with your Mac in the Macs tab to receive SSH and certificate signing requests.")
-                                )
-                                Divider()
-                                recentActivitySection
-                            }
-                            .padding()
-                        }
-                    }
-                } else {
-                    ScrollView {
-                        VStack(spacing: 12) {
-                            hostPickerBar
-                            if appState.pendingRequests.isEmpty {
-                                ContentUnavailableView(
-                                    "No Pending Requests",
-                                    systemImage: "checkmark.shield",
-                                    description: Text("Pull down or tap Poll to check \(appState.selectedHost?.name ?? "your Mac") for pending signing challenges.")
-                                )
-                                Button {
-                                    Task { await appState.refreshPending(waitSeconds: 15) }
-                                } label: {
-                                    Label("Wait for Request (15s)", systemImage: "antenna.radiowaves.left.and.right")
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(appState.isBusy)
+            ApproveContentView(appState: appState, hasBottomTabBar: true)
+                .navigationTitle("Approve")
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            Task { await appState.refreshPending(waitSeconds: 0) }
+                        } label: {
+                            if appState.isBusy {
+                                ProgressView()
                             } else {
-                                ForEach(orderedPending) { pending in
-                                    ApprovalCard(
-                                        pending: pending,
-                                        isHighlighted: pending.challenge.requestID == appState.highlightedRequestID,
-                                        storageBackend: storageBackend(for: pending),
-                                        isBusy: appState.isBusy,
-                                        onApprove: {
-                                            Task { await appState.approve(pending: pending) }
-                                        },
-                                        onReject: {
-                                            Task { await appState.reject(pending: pending) }
-                                        }
-                                    )
-                                }
+                                Image(systemName: "arrow.clockwise")
                             }
-
-                            Divider()
-                                .padding(.top, 4)
-
-                            recentActivitySection
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 4)
-                        .padding(.bottom, 28)
-                    }
-                    .contentMargins(.bottom, 16, for: .scrollContent)
-                    .refreshable {
-                        await appState.refreshPending(waitSeconds: 0)
+                        .disabled(appState.isBusy || appState.selectedHost == nil)
                     }
                 }
-            }
-            .navigationTitle("Approve")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task { await appState.refreshPending(waitSeconds: 0) }
-                    } label: {
-                        if appState.isBusy {
-                            ProgressView()
-                        } else {
-                            Image(systemName: "arrow.clockwise")
+        }
+    }
+}
+
+struct ApproveContentView: View {
+    @Bindable var appState: AppState
+    var hasBottomTabBar: Bool = true
+
+    var body: some View {
+        Group {
+            if appState.hosts.isEmpty {
+                if appState.history.isEmpty {
+                    ContentUnavailableView(
+                        "No Paired Macs",
+                        systemImage: "desktopcomputer.trianglebadge.exclamationmark",
+                        description: Text(emptyHostsDescription)
+                    )
+                } else {
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            ContentUnavailableView(
+                                "No Paired Macs",
+                                systemImage: "desktopcomputer.trianglebadge.exclamationmark",
+                                description: Text(emptyHostsDescription)
+                            )
+                            Divider()
+                            recentActivitySection
                         }
+                        .padding()
                     }
-                    .disabled(appState.isBusy || appState.selectedHost == nil)
+                }
+            } else {
+                ScrollView {
+                    VStack(spacing: 12) {
+                        hostPickerBar
+                        if appState.pendingRequests.isEmpty {
+                            ContentUnavailableView(
+                                "No Pending Requests",
+                                systemImage: "checkmark.shield",
+                                description: Text("Pull down or tap Refresh to check \(appState.selectedHost?.name ?? "your Mac") for pending signing challenges.")
+                            )
+                            Button {
+                                Task { await appState.refreshPending(waitSeconds: 15) }
+                            } label: {
+                                Label("Wait for Request (15s)", systemImage: "antenna.radiowaves.left.and.right")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(appState.isBusy)
+                        } else {
+                            ForEach(orderedPending) { pending in
+                                ApprovalCard(
+                                    pending: pending,
+                                    isHighlighted: pending.challenge.requestID == appState.highlightedRequestID,
+                                    storageBackend: storageBackend(for: pending),
+                                    isBusy: appState.isBusy,
+                                    onApprove: {
+                                        Task { await appState.approve(pending: pending) }
+                                    },
+                                    onReject: {
+                                        Task { await appState.reject(pending: pending) }
+                                    }
+                                )
+                            }
+                        }
+
+                        Divider()
+                            .padding(.top, 4)
+
+                        recentActivitySection
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, hasBottomTabBar ? 4 : 12)
+                    .padding(.bottom, hasBottomTabBar ? 28 : 20)
+                }
+                .contentMargins(.bottom, hasBottomTabBar ? 16 : 0, for: .scrollContent)
+                .refreshable {
+                    await appState.refreshPending(waitSeconds: 0)
                 }
             }
         }
+    }
+
+    private var emptyHostsDescription: String {
+        if hasBottomTabBar {
+            return "Pair with your Mac in the Macs tab to receive SSH and certificate signing requests."
+        }
+        return "Pair with your Mac in the Macs panel to receive SSH and certificate signing requests."
     }
 
     private var orderedPending: [PendingView] {

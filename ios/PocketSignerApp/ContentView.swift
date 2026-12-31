@@ -7,7 +7,34 @@ import SwiftUI
 struct ContentView: View {
     @Bindable var appState: AppState
 
+    /// Threshold for switching from the compact 4-tab layout (iPhone / narrow iPad Split View)
+    /// to the single-screen wide dashboard (iPad landscape / wide windows).
+    private static let wideDashboardMinWidth: CGFloat = 840
+
     var body: some View {
+        GeometryReader { proxy in
+            if proxy.size.width >= Self.wideDashboardMinWidth {
+                WideDashboardView(appState: appState)
+            } else {
+                compactTabView
+            }
+        }
+        .alert(
+            "Pocket Signer",
+            isPresented: Binding(
+                get: { appState.lastError != nil },
+                set: { if !$0 { appState.lastError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {
+                appState.lastError = nil
+            }
+        } message: {
+            Text(appState.lastError ?? "")
+        }
+    }
+
+    private var compactTabView: some View {
         TabView(selection: $appState.selectedTab) {
             ApproveView(appState: appState)
                 .tabItem {
@@ -33,19 +60,6 @@ struct ContentView: View {
                     Label("Settings", systemImage: "gear")
                 }
                 .tag(AppTab.settings)
-        }
-        .alert(
-            "Pocket Signer",
-            isPresented: Binding(
-                get: { appState.lastError != nil },
-                set: { if !$0 { appState.lastError = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) {
-                appState.lastError = nil
-            }
-        } message: {
-            Text(appState.lastError ?? "")
         }
     }
 }

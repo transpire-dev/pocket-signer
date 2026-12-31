@@ -6,7 +6,9 @@ import SwiftUI
 import UIKit
 
 struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
     @Bindable var appState: AppState
+    var showDoneButton: Bool = false
     @State private var copiedToken = false
 
     var body: some View {
@@ -116,6 +118,13 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .toolbar {
+                if showDoneButton {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                }
+            }
         }
     }
 }

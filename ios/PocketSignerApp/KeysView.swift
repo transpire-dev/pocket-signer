@@ -20,7 +20,7 @@ struct KeysView: View {
                     ContentUnavailableView(
                         "No Signing Keys",
                         systemImage: "key.fill",
-                        description: Text("Generate an ML-DSA-87 + P-384 or P-384 key to get started. Private keys never leave your iPhone.")
+                        description: Text("Generate an ML-DSA-87 + P-384 or P-384 key to get started. Private keys never leave this device.")
                     )
                 } else {
                     List {
@@ -113,7 +113,7 @@ struct KeysView: View {
     }
 }
 
-private struct KeyRowView: View {
+struct KeyRowView: View {
     let key: PublicKeyInfo
     let backend: KeyStorageBackend
     let isCopied: Bool
@@ -187,17 +187,17 @@ private struct StorageBackendBadge: View {
     }
 }
 
-private struct NewKeySheet: View {
+struct NewKeySheet: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var appState: AppState
-    @State private var label: String = "iPhone Primary"
+    @State private var label: String = UIDevice.current.userInterfaceIdiom == .pad ? "iPad Primary" : "iPhone Primary"
     @State private var selectedAlgorithm: KeyAlgorithm = .mldsa87P384
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Key Label") {
-                    TextField("e.g. iPhone Primary, Work CA", text: $label)
+                    TextField("e.g. iPhone Primary, iPad Primary, Work CA", text: $label)
                         .autocorrectionDisabled()
                 }
 

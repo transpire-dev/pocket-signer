@@ -23,58 +23,18 @@ struct MacsView: View {
                 } else {
                     List {
                         ForEach(appState.hosts) { host in
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text(host.name)
-                                        .font(.headline)
-                                    if host.id == appState.selectedHostID {
-                                        Text("Active")
-                                            .font(.caption2.weight(.semibold))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.accentColor.opacity(0.15))
-                                            .foregroundStyle(Color.accentColor)
-                                            .clipShape(Capsule())
-                                    }
-                                    Spacer()
+                            PairedHostRowView(
+                                host: host,
+                                isSelected: host.id == appState.selectedHostID,
+                                localKeyCount: appState.keys.count,
+                                isBusy: appState.isBusy,
+                                onSync: {
+                                    Task { await appState.syncKeys(hostID: host.id) }
+                                },
+                                onSelect: {
+                                    Task { await appState.selectHost(host.id) }
                                 }
-
-                                Text("ID: \(host.id)")
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(.secondary)
-
-                                Text("Paired \(host.pairedAt.formatted(date: .abbreviated, time: .shortened))")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-
-                                HostSyncStatusLabel(
-                                    syncedKeyCount: host.syncedKeyCount,
-                                    localKeyCount: appState.keys.count,
-                                    lastSyncedAt: host.lastSyncedAt
-                                )
-
-                                HStack(spacing: 10) {
-                                    Button {
-                                        Task { await appState.syncKeys(hostID: host.id) }
-                                    } label: {
-                                        Label("Sync Keys", systemImage: "arrow.triangle.2.circlepath")
-                                            .font(.caption)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .disabled(appState.isBusy)
-
-                                    if host.id != appState.selectedHostID {
-                                        Button("Select") {
-                                            Task { await appState.selectHost(host.id) }
-                                        }
-                                        .font(.caption)
-                                        .buttonStyle(.bordered)
-                                        .disabled(appState.isBusy)
-                                    }
-                                }
-                                .padding(.top, 2)
-                            }
-                            .padding(.vertical, 4)
+                            )
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button(role: .destructive) {
                                     Task { await appState.unpairHost(host) }
@@ -104,6 +64,12 @@ struct MacsView: View {
                     deviceName: $deviceName
                 )
             }
+            .onAppear {
+                if let pending = appState.pendingPairingURI {
+                    manualURI = pending.rawURI
+                    showingPairSheet = true
+                }
+            }
             .onChange(of: appState.pendingPairingURI) { _, newValue in
                 if let newValue {
                     manualURI = newValue.rawURI
@@ -114,7 +80,67 @@ struct MacsView: View {
     }
 }
 
-private struct PairMacSheet: View {
+struct PairedHostRowView: View {
+    let host: PairedHost
+    let isSelected: Bool
+    let localKeyCount: Int
+    let isBusy: Bool
+    let onSync: () -> Void
+    let onSelect: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(host.name)
+                    .font(.headline)
+                if isSelected {
+                    Text("Active")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.15))
+                        .foregroundStyle(Color.accentColor)
+                        .clipShape(Capsule())
+                }
+                Spacer()
+            }
+
+            Text("ID: \(host.id)")
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+
+            Text("Paired \(host.pairedAt.formatted(date: .abbreviated, time: .shortened))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HostSyncStatusLabel(
+                syncedKeyCount: host.syncedKeyCount,
+                localKeyCount: localKeyCount,
+                lastSyncedAt: host.lastSyncedAt
+            )
+
+            HStack(spacing: 10) {
+                Button(action: onSync) {
+                    Label("Sync Keys", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .disabled(isBusy)
+
+                if !isSelected {
+                    Button("Select", action: onSelect)
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+                        .disabled(isBusy)
+                }
+            }
+            .padding(.top, 2)
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+struct PairMacSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var appState: AppState
     @State private var uriText: String
@@ -140,7 +166,7 @@ private struct PairMacSheet: View {
                         Text("Device Name (shown on Mac)")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
-                        TextField("iPhone", text: $deviceName)
+                        TextField("iPhone / iPad", text: $deviceName)
                             .textFieldStyle(.roundedBorder)
                             .autocorrectionDisabled()
                     }
@@ -162,7 +188,7 @@ private struct PairMacSheet: View {
                             await appState.pair(
                                 uriString: uriText,
                                 deviceName: deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    ? "iPhone"
+                                    ? UIDevice.current.name
                                     : deviceName
                             )
                             if appState.lastError == nil {
@@ -191,7 +217,7 @@ private struct PairMacSheet: View {
     }
 }
 
-private struct HostSyncStatusLabel: View {
+struct HostSyncStatusLabel: View {
     let syncedKeyCount: Int?
     let localKeyCount: Int
     let lastSyncedAt: Date?

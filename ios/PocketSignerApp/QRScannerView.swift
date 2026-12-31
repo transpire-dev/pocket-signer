@@ -100,6 +100,8 @@ private final class CameraQRViewController: UIViewController, AVCaptureMetadataO
 
     private let runner = CaptureSessionRunner()
     private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var rotationObservation: NSKeyValueObservation?
     private var didConfigure = false
     private var lastScanned: String?
 
@@ -109,14 +111,49 @@ private final class CameraQRViewController: UIViewController, AVCaptureMetadataO
         checkPermissionAndStart()
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if didConfigure {
+            attachRotationObserverIfNeeded()
+            runner.start()
+        }
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         previewLayer?.frame = view.bounds
+        if let coordinator = rotationCoordinator {
+            applyPreviewRotation(coordinator.videoRotationAngleForHorizonLevelPreview)
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        rotationObservation?.invalidate()
+        rotationObservation = nil
         runner.stop()
+    }
+
+    private func attachRotationObserverIfNeeded() {
+        guard rotationObservation == nil, let coordinator = rotationCoordinator else { return }
+        applyPreviewRotation(coordinator.videoRotationAngleForHorizonLevelPreview)
+        rotationObservation = coordinator.observe(
+            \.videoRotationAngleForHorizonLevelPreview,
+            options: [.new]
+        ) { [weak self] _, change in
+            guard let angle = change.newValue else { return }
+            Task { @MainActor [weak self] in
+                self?.applyPreviewRotation(angle)
+            }
+        }
+    }
+
+    private func applyPreviewRotation(_ angle: CGFloat) {
+        guard let connection = previewLayer?.connection,
+              connection.isVideoRotationAngleSupported(angle) else {
+            return
+        }
+        connection.videoRotationAngle = angle
     }
 
     private func checkPermissionAndStart() {
@@ -163,6 +200,8 @@ private final class CameraQRViewController: UIViewController, AVCaptureMetadataO
         preview.frame = view.bounds
         view.layer.addSublayer(preview)
         previewLayer = preview
+        rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: preview)
+        attachRotationObserverIfNeeded()
         didConfigure = true
 
         runner.start()
