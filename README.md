@@ -55,7 +55,24 @@ Scan the terminal QR code (or paste the printed `pocketsigner://pair?...` URI) i
 
 ### 4. Recommended Workflow: Daily Short-Lived Certificates
 
-Minting a short-lived certificate once per day requires **zero push servers and zero third-party wake-up metadata**:
+#### How Short-Lived Certificates Work (vs. Copying Public Keys Everywhere)
+
+If you are used to copying `~/.ssh/id_*.pub` into `~/.ssh/authorized_keys` on every server:
+
+- **Plain SSH keys** are a guest list taped to every door. Every server has to know every laptop you own, and if a laptop is compromised you have to scrub that key off every machine.
+- **Short-lived SSH certificates** are a **12-hour visitor badge**. Every server trusts **one stamp** — your iPhone's public CA key — and checks that the badge's expiration timestamp has not passed.
+
+**One-time server setup (works without root access):** add one `cert-authority` line to `~/.ssh/authorized_keys` on each target machine (or configure `TrustedUserCAKeys` in `/etc/ssh/sshd_config` for host-wide trust):
+
+```text
+cert-authority,principals="gavin" ssh-mldsa87-p384 AAAA... iPhone Primary
+```
+
+You never touch `authorized_keys` again when you rotate laptops, add a backup key, or spin up a fresh container. Once each morning, your Mac generates a throwaway keypair, your iPhone stamps it for 12 hours behind Face ID, and all day `ssh` runs locally with zero phone prompts, zero push servers, and zero third-party wake-up metadata. When the 12-hour window ends, the badge expires automatically.
+
+> **Where certificates do not apply:** Personal GitHub and GitLab accounts still require plain SSH public keys rather than user CA certificates (GitHub Enterprise supports SSH CAs). For those targets, Pocket Signer signs individual challenges directly with your iPhone key over the same `SSH_AUTH_SOCK` socket.
+
+#### Minting a Daily Certificate
 
 ```bash
 # Standard OpenSSH user certificate (default 12h lifetime, P-384 subject key)
