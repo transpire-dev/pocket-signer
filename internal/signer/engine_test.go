@@ -202,13 +202,17 @@ func TestFullPhoneMacRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey(MLDSA44Ed25519): %v", err)
 	}
+	pq87Key, err := eng.GenerateKey(crypto.AlgoMLDSA87P384, "Prod PQ 87")
+	if err != nil {
+		t.Fatalf("GenerateKey(MLDSA87P384): %v", err)
+	}
 
 	keys, err := eng.ListKeys()
 	if err != nil {
 		t.Fatalf("ListKeys: %v", err)
 	}
-	if len(keys) != 2 {
-		t.Fatalf("ListKeys len = %d, want 2", len(keys))
+	if len(keys) != 3 {
+		t.Fatalf("ListKeys len = %d, want 3", len(keys))
 	}
 
 	// 2. Pair via PairingURI.
@@ -225,19 +229,19 @@ func TestFullPhoneMacRoundTrip(t *testing.T) {
 		t.Fatalf("ListMacs = %+v, want [%s]", macs, paired.ID)
 	}
 
-	// Verify Mac cached both keys.
+	// Verify Mac cached all three keys.
 	macKeys, err := mac.control.ListKeys()
 	if err != nil {
 		t.Fatalf("control.ListKeys: %v", err)
 	}
-	if len(macKeys) != 2 {
-		t.Fatalf("Mac cached keys = %d, want 2", len(macKeys))
+	if len(macKeys) != 3 {
+		t.Fatalf("Mac cached keys = %d, want 3", len(macKeys))
 	}
 
 	sshClient, closeClient := mac.dialSSHAgent(t)
 	defer closeClient()
 
-	// 3. Trigger SIGN_REQUEST for both P-384 and MLDSA44-Ed25519, poll, inspect, approve.
+	// 3. Trigger SIGN_REQUEST for P-384, MLDSA44-Ed25519, and MLDSA87-P384, poll, inspect, approve.
 	for _, tc := range []struct {
 		name string
 		key  protocol.PublicKeyInfo
@@ -245,6 +249,7 @@ func TestFullPhoneMacRoundTrip(t *testing.T) {
 	}{
 		{"p384", p384Key, "alice"},
 		{"mldsa44-ed25519", pqKey, "deploy"},
+		{"mldsa87-p384", pq87Key, "ops"},
 	} {
 		t.Run("approve_"+tc.name, func(t *testing.T) {
 			toSign := buildSSHUserAuthPayload(t, tc.user, tc.key.PublicKeyBlob, tc.key.Algorithm)
@@ -342,8 +347,8 @@ func TestFullPhoneMacRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("control.ListKeys after sync: %v", err)
 	}
-	if len(macKeys) != 3 {
-		t.Fatalf("Mac cached keys after sync = %d, want 3", len(macKeys))
+	if len(macKeys) != 4 {
+		t.Fatalf("Mac cached keys after sync = %d, want 4", len(macKeys))
 	}
 	foundP521 := false
 	for _, k := range macKeys {
@@ -366,8 +371,8 @@ func TestFullPhoneMacRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("control.ListKeys after delete sync: %v", err)
 	}
-	if len(macKeys) != 2 {
-		t.Fatalf("Mac cached keys after delete sync = %d, want 2", len(macKeys))
+	if len(macKeys) != 3 {
+		t.Fatalf("Mac cached keys after delete sync = %d, want 3", len(macKeys))
 	}
 
 	// 7. Re-opening Engine preserves device ID, keys, and paired Macs.
@@ -385,8 +390,8 @@ func TestFullPhoneMacRoundTrip(t *testing.T) {
 		t.Fatalf("DeviceID changed across reload: %q != %q", eng2.DeviceID(), eng.DeviceID())
 	}
 	reloadedKeys, err := eng2.ListKeys()
-	if err != nil || len(reloadedKeys) != 2 {
-		t.Fatalf("reloaded ListKeys = %d, %v; want 2", len(reloadedKeys), err)
+	if err != nil || len(reloadedKeys) != 3 {
+		t.Fatalf("reloaded ListKeys = %d, %v; want 3", len(reloadedKeys), err)
 	}
 	reloadedMacs, err := eng2.ListMacs()
 	if err != nil || len(reloadedMacs) != 1 {

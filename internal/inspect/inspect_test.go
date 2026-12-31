@@ -214,6 +214,21 @@ func TestInspectSSHUserAuthHybridAndCertAndMismatches(t *testing.T) {
 		assertFieldContains(t, s, "Key fingerprint", kp.Fingerprint)
 	})
 
+	t.Run("hybrid mldsa87-p384", func(t *testing.T) {
+		kp := mustGenerateKey(t, crypto.AlgoMLDSA87P384)
+		sessionID := []byte("hybrid-87-session-id")
+		payload := buildUserAuthPayload(sessionID, "gavin", "ssh-connection", "publickey", 1, kp.Algorithm, kp.PublicBlob)
+		s := Inspect(payload, kp.Algorithm, kp.Fingerprint)
+		if s.Kind != KindSSHUserAuth {
+			t.Fatalf("Kind = %q, want %q", s.Kind, KindSSHUserAuth)
+		}
+		if s.HighRisk || len(s.Warnings) != 0 {
+			t.Fatalf("unexpected risk/warnings: highRisk=%v warnings=%v", s.HighRisk, s.Warnings)
+		}
+		assertFieldContains(t, s, "Algorithm", crypto.AlgoMLDSA87P384)
+		assertFieldContains(t, s, "Key fingerprint", kp.Fingerprint)
+	})
+
 	t.Run("signed certificate userauth", func(t *testing.T) {
 		ca := mustGenerateKey(t, crypto.AlgoP384)
 		subj := mustGenerateKey(t, crypto.AlgoP384)
@@ -334,6 +349,7 @@ func TestInspectSSHCertificates(t *testing.T) {
 	subjP384 := mustGenerateKey(t, crypto.AlgoP384)
 	subjEd := mustGenerateKey(t, crypto.AlgoEd25519)
 	subjHybrid := mustGenerateKey(t, crypto.AlgoMLDSA44Ed25519)
+	subjHybrid87 := mustGenerateKey(t, crypto.AlgoMLDSA87P384)
 	validAfter := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 	validBefore := validAfter.Add(12 * time.Hour)
 
@@ -414,6 +430,25 @@ func TestInspectSSHCertificates(t *testing.T) {
 		assertFieldContains(t, s, "Subject fingerprint", subjHybrid.Fingerprint)
 	})
 
+	t.Run("ssh-mldsa87-p384-cert", func(t *testing.T) {
+		payload := mustBuildCertToSign(t, crypto.CertParams{
+			SubjectPubBlob:  subjHybrid87.PublicBlob,
+			CertType:        ssh.UserCert,
+			Serial:          102,
+			KeyID:           "pq87-user",
+			ValidPrincipals: []string{"gavin"},
+			ValidAfter:      validAfter,
+			ValidBefore:     validBefore,
+			CAPubBlob:       caP384.PublicBlob,
+		})
+		s := Inspect(payload, caP384.Algorithm, caP384.Fingerprint)
+		if s.Kind != KindSSHCertificate {
+			t.Fatalf("Kind = %q, want %q", s.Kind, KindSSHCertificate)
+		}
+		assertFieldContains(t, s, "Cert algorithm", crypto.AlgoMLDSA87P384Cert)
+		assertFieldContains(t, s, "Subject fingerprint", subjHybrid87.Fingerprint)
+	})
+
 	t.Run("allmyram day key cert", func(t *testing.T) {
 		dayAfter := validAfter
 		dayBefore := validAfter.Add(24*time.Hour + 5*time.Minute)
@@ -470,6 +505,7 @@ func TestInspectAllmyramPayloads(t *testing.T) {
 	edKP := mustGenerateKey(t, crypto.AlgoEd25519)
 	p384KP := mustGenerateKey(t, crypto.AlgoP384)
 	hybridKP := mustGenerateKey(t, crypto.AlgoMLDSA44Ed25519)
+	hybrid87KP := mustGenerateKey(t, crypto.AlgoMLDSA87P384)
 
 	owners := []struct {
 		name string
@@ -481,6 +517,7 @@ func TestInspectAllmyramPayloads(t *testing.T) {
 		{"Ed25519 owner", edKP.Algorithm, edKP.PublicBlob, edKP.Fingerprint},
 		{"P-384 owner", p384KP.Algorithm, p384KP.PublicBlob, p384KP.Fingerprint},
 		{"ssh-mldsa44-ed25519 owner", hybridKP.Algorithm, hybridKP.PublicBlob, hybridKP.Fingerprint},
+		{"ssh-mldsa87-p384 owner", hybrid87KP.Algorithm, hybrid87KP.PublicBlob, hybrid87KP.Fingerprint},
 	}
 
 	for _, owner := range owners {

@@ -44,6 +44,7 @@ var knownCertAlgos = map[string]struct{}{
 	ssh.CertAlgoECDSA521v01:       {},
 	ssh.CertAlgoRSAv01:            {},
 	crypto.AlgoMLDSA44Ed25519Cert: {},
+	crypto.AlgoMLDSA87P384Cert:    {},
 }
 
 type Field struct {

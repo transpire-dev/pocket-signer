@@ -86,7 +86,7 @@ func TestOpenSSHInteropSSHSIGVerify(t *testing.T) {
 	keygen := requireOpenSSH106(t)
 	dir := t.TempDir()
 
-	for _, algo := range []string{AlgoP384, AlgoP521, AlgoMLDSA44Ed25519} {
+	for _, algo := range []string{AlgoP384, AlgoP521, AlgoMLDSA44Ed25519, AlgoMLDSA87P384} {
 		t.Run(algo, func(t *testing.T) {
 			kp, err := GenerateKey(algo)
 			if err != nil {
@@ -143,6 +143,8 @@ func TestOpenSSHInteropCertInspect(t *testing.T) {
 	}{
 		{"mldsa_cert_by_mldsa_ca", AlgoMLDSA44Ed25519, AlgoMLDSA44Ed25519},
 		{"p384_cert_by_mldsa_ca", AlgoP384, AlgoMLDSA44Ed25519},
+		{"mldsa87_p384_cert_by_mldsa87_p384_ca", AlgoMLDSA87P384, AlgoMLDSA87P384},
+		{"p384_cert_by_mldsa87_p384_ca", AlgoP384, AlgoMLDSA87P384},
 		{"p521_cert_by_p384_ca", AlgoP521, AlgoP384},
 		{"ed25519_cert_by_p521_ca", AlgoEd25519, AlgoP521},
 	}
@@ -218,7 +220,7 @@ func TestOpenSSHInteropMarshalPrivateKeyPEM(t *testing.T) {
 	keygen := requireOpenSSH106(t)
 	dir := t.TempDir()
 
-	for _, algo := range []string{AlgoP384, AlgoP521, AlgoEd25519, AlgoMLDSA44Ed25519} {
+	for _, algo := range []string{AlgoP384, AlgoP521, AlgoEd25519, AlgoMLDSA44Ed25519, AlgoMLDSA87P384} {
 		t.Run(algo, func(t *testing.T) {
 			kp, err := GenerateKey(algo)
 			if err != nil {

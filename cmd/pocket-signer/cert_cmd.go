@@ -33,7 +33,7 @@ Mint an ephemeral SSH user certificate signed by a CA key on your paired phone.
 Flags:
   --allmyram              Mint an allmyram Ed25519 day key into --dir (default ~/.config/allmyram)
   --ca FINGERPRINT        CA key SHA256 fingerprint (required when agent holds multiple keys)
-  --type ALGO             Subject key type: p384, p521, mldsa44-ed25519, or ed25519 (default p384)
+  --type ALGO             Subject key type: p384, p521, mldsa44-ed25519, mldsa87-p384, or ed25519 (default p384)
   --principals LIST       Comma-separated valid principals (standard mode)
   --key-id ID             Certificate key ID (default pocket-signer)
   --valid-for DURATION    Certificate lifetime (default 12h)
@@ -65,7 +65,7 @@ func cmdCertMint(defaultDir string, args []string, stdout, stderr io.Writer) err
 	ctrlOverride := fs.String("control-socket", "", "override control socket path")
 	allmyram := fs.Bool("allmyram", false, "mint an allmyram Ed25519 day key")
 	caFP := fs.String("ca", "", "CA key SHA256 fingerprint")
-	keyType := fs.String("type", cert.DefaultSubjectAlgo, "subject key type: p384, p521, mldsa44-ed25519, or ed25519")
+	keyType := fs.String("type", cert.DefaultSubjectAlgo, "subject key type: p384, p521, mldsa44-ed25519, mldsa87-p384, or ed25519")
 	principalsRaw := fs.String("principals", "", "comma-separated principals")
 	keyID := fs.String("key-id", "pocket-signer", "certificate key ID")
 	validFor := fs.Duration("valid-for", cert.DefaultValidFor, "certificate lifetime")

@@ -207,6 +207,8 @@ func certFormatMatchesAlgo(certFormat, algo string) bool {
 		return certFormat == ssh.CertAlgoECDSA521v01
 	case crypto.AlgoMLDSA44Ed25519:
 		return certFormat == crypto.AlgoMLDSA44Ed25519Cert
+	case crypto.AlgoMLDSA87P384:
+		return certFormat == crypto.AlgoMLDSA87P384Cert
 	default:
 		return false
 	}

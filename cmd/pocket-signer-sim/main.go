@@ -47,7 +47,7 @@ Global flags:
 
 Commands:
   init                                          Create state dir and tailcat client identity
-  keygen --algo p384|p521|mldsa44-ed25519 --label NAME
+  keygen --algo p384|p521|mldsa44-ed25519|mldsa87-p384 --label NAME
                                                 Generate and store a signing key
   keys                                          List stored public keys
   pair --uri <pocketsigner://...> [--name NAME] Pair with a Mac agent
@@ -138,15 +138,17 @@ func parseAlgo(raw string) (string, error) {
 		return crypto.AlgoP521, nil
 	case "mldsa44-ed25519", crypto.AlgoMLDSA44Ed25519:
 		return crypto.AlgoMLDSA44Ed25519, nil
+	case "mldsa87-p384", crypto.AlgoMLDSA87P384:
+		return crypto.AlgoMLDSA87P384, nil
 	default:
-		return "", fmt.Errorf("unsupported --algo %q (want p384, p521, or mldsa44-ed25519)", raw)
+		return "", fmt.Errorf("unsupported --algo %q (want p384, p521, mldsa44-ed25519, or mldsa87-p384)", raw)
 	}
 }
 
 func cmdKeygen(eng *signer.Engine, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	algoFlag := fs.String("algo", "p384", "key algorithm: p384, p521, or mldsa44-ed25519")
+	algoFlag := fs.String("algo", "p384", "key algorithm: p384, p521, mldsa44-ed25519, or mldsa87-p384")
 	label := fs.String("label", "", "human-readable key label")
 	if err := fs.Parse(args); err != nil {
 		return err

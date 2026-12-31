@@ -58,6 +58,7 @@ var certAlgoToKeyAlgo = map[string]string{
 	ssh.CertAlgoECDSA521v01: ssh.KeyAlgoECDSA521,
 	ssh.CertAlgoRSAv01:      ssh.KeyAlgoRSA,
 	AlgoMLDSA44Ed25519Cert:  AlgoMLDSA44Ed25519,
+	AlgoMLDSA87P384Cert:     AlgoMLDSA87P384,
 }
 
 func keyAlgoToCertAlgo(keyAlgo string) (string, error) {
@@ -70,6 +71,8 @@ func keyAlgoToCertAlgo(keyAlgo string) (string, error) {
 		return ssh.CertAlgoED25519v01, nil
 	case AlgoMLDSA44Ed25519:
 		return AlgoMLDSA44Ed25519Cert, nil
+	case AlgoMLDSA87P384:
+		return AlgoMLDSA87P384Cert, nil
 	case ssh.KeyAlgoECDSA256:
 		return ssh.CertAlgoECDSA256v01, nil
 	case ssh.KeyAlgoRSA:
@@ -346,7 +349,7 @@ func parseCertPrefix(data []byte) (*ParsedCert, *sshReader, error) {
 
 func skipSubjectKeyFields(r *sshReader, keyAlgo string) error {
 	switch keyAlgo {
-	case AlgoEd25519, AlgoMLDSA44Ed25519:
+	case AlgoEd25519, AlgoMLDSA44Ed25519, AlgoMLDSA87P384:
 		_, err := r.readBytes()
 		return err
 	case ssh.KeyAlgoECDSA256, AlgoP384, AlgoP521:

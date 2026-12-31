@@ -11,8 +11,8 @@ import (
 )
 
 func TestCertMatrixBuildFinalizeVerifyParse(t *testing.T) {
-	subjects := []string{AlgoP384, AlgoP521, AlgoEd25519, AlgoMLDSA44Ed25519}
-	cas := []string{AlgoP384, AlgoP521, AlgoMLDSA44Ed25519}
+	subjects := []string{AlgoP384, AlgoP521, AlgoEd25519, AlgoMLDSA44Ed25519, AlgoMLDSA87P384}
+	cas := []string{AlgoP384, AlgoP521, AlgoMLDSA44Ed25519, AlgoMLDSA87P384}
 
 	now := time.Unix(1798600000, 0).UTC()
 
@@ -96,7 +96,7 @@ func TestCertMatrixBuildFinalizeVerifyParse(t *testing.T) {
 				}
 
 				// Standard non-hybrid certs with non-hybrid CAs must also parse via x/crypto/ssh.
-				if subAlgo != AlgoMLDSA44Ed25519 && caAlgo != AlgoMLDSA44Ed25519 {
+				if subAlgo != AlgoMLDSA44Ed25519 && caAlgo != AlgoMLDSA44Ed25519 && subAlgo != AlgoMLDSA87P384 && caAlgo != AlgoMLDSA87P384 {
 					pk, err := ssh.ParsePublicKey(certBlob)
 					if err != nil {
 						t.Fatalf("ssh.ParsePublicKey(%s cert): %v", subAlgo, err)
@@ -162,8 +162,11 @@ func assertParsedCertMatches(t *testing.T, got *ParsedCert, want CertParams, sub
 		t.Errorf("CAFingerprint = %q, want %q", got.CAFingerprint, ca.Fingerprint)
 	}
 	wantCertAlgo := sub.Algorithm + "-cert-v01@openssh.com"
-	if sub.Algorithm == AlgoMLDSA44Ed25519 {
+	switch sub.Algorithm {
+	case AlgoMLDSA44Ed25519:
 		wantCertAlgo = AlgoMLDSA44Ed25519Cert
+	case AlgoMLDSA87P384:
+		wantCertAlgo = AlgoMLDSA87P384Cert
 	}
 	if got.CertAlgo != wantCertAlgo {
 		t.Errorf("CertAlgo = %q, want %q", got.CertAlgo, wantCertAlgo)

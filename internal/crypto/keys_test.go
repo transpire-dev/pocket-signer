@@ -23,6 +23,7 @@ func TestGenerateSignVerifyAllAlgorithms(t *testing.T) {
 		{AlgoP521, 66},
 		{AlgoEd25519, 32},
 		{AlgoMLDSA44Ed25519, 64},
+		{AlgoMLDSA87P384, 80},
 	}
 
 	for _, tc := range algos {
@@ -166,6 +167,10 @@ func TestInvalidAlgorithmAndEnvelopeSizes(t *testing.T) {
 		{AlgoMLDSA44Ed25519, make([]byte, 32)},
 		{AlgoMLDSA44Ed25519, make([]byte, 63)},
 		{AlgoMLDSA44Ed25519, make([]byte, 65)},
+		{AlgoMLDSA87P384, make([]byte, 64)},
+		{AlgoMLDSA87P384, make([]byte, 79)},
+		{AlgoMLDSA87P384, make([]byte, 80)}, // zero P-384 scalar invalid
+		{AlgoMLDSA87P384, make([]byte, 81)},
 		{"unknown-algo", make([]byte, 32)},
 	}
 	for _, tc := range cases {
@@ -247,7 +252,7 @@ func TestVerifySignatureRejectsCertsAndTrailingSigRest(t *testing.T) {
 	now := time.Unix(1798600000, 0).UTC()
 	msg := []byte("sig validation payload")
 
-	for _, subAlgo := range []string{AlgoP384, AlgoP521, AlgoEd25519, AlgoMLDSA44Ed25519} {
+	for _, subAlgo := range []string{AlgoP384, AlgoP521, AlgoEd25519, AlgoMLDSA44Ed25519, AlgoMLDSA87P384} {
 		t.Run(subAlgo, func(t *testing.T) {
 			sub, err := GenerateKey(subAlgo)
 			if err != nil {

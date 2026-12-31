@@ -22,6 +22,8 @@ const (
 	AlgoP521               = "ecdsa-sha2-nistp521"
 	AlgoMLDSA44Ed25519     = "ssh-mldsa44-ed25519"
 	AlgoMLDSA44Ed25519Cert = "ssh-mldsa44-ed25519-cert"
+	AlgoMLDSA87P384        = "ssh-mldsa87-p384"
+	AlgoMLDSA87P384Cert    = "ssh-mldsa87-p384-cert"
 	AlgoEd25519            = "ssh-ed25519"
 
 	p384ScalarSize = 48
@@ -67,6 +69,8 @@ func GenerateKey(algo string) (*KeyPair, error) {
 		}, nil
 	case AlgoMLDSA44Ed25519:
 		return generateMLDSA44Ed25519()
+	case AlgoMLDSA87P384:
+		return generateMLDSA87P384()
 	default:
 		return nil, fmt.Errorf("unsupported algorithm %q", algo)
 	}
@@ -142,6 +146,13 @@ func PublicKeyFromPrivateEnvelope(algo string, envelope []byte) (pubBlob []byte,
 		}
 		return pubBlob, FingerprintSHA256(pubBlob), nil
 	}
+	if algo == AlgoMLDSA87P384 {
+		pubBlob, _, err = deriveMLDSA87P384PublicKey(envelope)
+		if err != nil {
+			return nil, "", err
+		}
+		return pubBlob, FingerprintSHA256(pubBlob), nil
+	}
 	signer, cleanup, err := parsePrivateKeyFromEnvelope(algo, envelope)
 	if err != nil {
 		return nil, "", err
@@ -159,6 +170,9 @@ func PublicKeyFromPrivateEnvelope(algo string, envelope []byte) (pubBlob []byte,
 func SignWithEnvelope(algo string, envelope []byte, data []byte) (*ssh.Signature, error) {
 	if algo == AlgoMLDSA44Ed25519 {
 		return signMLDSA44Ed25519(envelope, data)
+	}
+	if algo == AlgoMLDSA87P384 {
+		return signMLDSA87P384(envelope, data)
 	}
 	priv, cleanup, err := parsePrivateKeyFromEnvelope(algo, envelope)
 	if err != nil {
@@ -191,6 +205,9 @@ func VerifySignature(pubBlob []byte, data []byte, sig *ssh.Signature) error {
 	if algo == AlgoMLDSA44Ed25519 {
 		return verifyMLDSA44Ed25519(pubBlob, data, sig)
 	}
+	if algo == AlgoMLDSA87P384 {
+		return verifyMLDSA87P384(pubBlob, data, sig)
+	}
 	if _, isCert := certAlgoToKeyAlgo[algo]; isCert {
 		return fmt.Errorf("use VerifyCert for certificate blob %q", algo)
 	}
@@ -214,6 +231,12 @@ func ParsePublicKeyBlob(blob []byte) (algo string, fingerprint string, err error
 			return "", "", err
 		}
 		return AlgoMLDSA44Ed25519, FingerprintSHA256(blob), nil
+	}
+	if algo == AlgoMLDSA87P384 {
+		if _, _, err := parseMLDSA87P384PublicBlob(blob); err != nil {
+			return "", "", err
+		}
+		return AlgoMLDSA87P384, FingerprintSHA256(blob), nil
 	}
 	if _, isCert := certAlgoToKeyAlgo[algo]; isCert {
 		if _, err := parseCertBlobStructure(blob); err != nil {
@@ -243,6 +266,9 @@ func FormatAuthorizedKey(pubBlob []byte, comment string) (string, error) {
 func MarshalPrivateKeyPEM(algo string, envelope []byte, comment string) ([]byte, error) {
 	if algo == AlgoMLDSA44Ed25519 {
 		return marshalMLDSA44Ed25519PrivateKeyPEM(envelope, comment)
+	}
+	if algo == AlgoMLDSA87P384 {
+		return marshalMLDSA87P384PrivateKeyPEM(envelope, comment)
 	}
 	priv, cleanup, err := parsePrivateKeyFromEnvelope(algo, envelope)
 	if err != nil {

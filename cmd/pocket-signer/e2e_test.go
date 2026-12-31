@@ -302,7 +302,7 @@ func findFieldValue(s inspect.Summary, label string) (string, bool) {
 }
 
 func TestE2EOpenSSHSignAndVerifyAllAlgos(t *testing.T) {
-	algos := []string{crypto.AlgoP384, crypto.AlgoP521, crypto.AlgoMLDSA44Ed25519}
+	algos := []string{crypto.AlgoP384, crypto.AlgoP521, crypto.AlgoMLDSA44Ed25519, crypto.AlgoMLDSA87P384}
 	env := setupE2E(t, algos)
 
 	// 1. ssh-add -L lists all three keys.
@@ -326,7 +326,7 @@ func TestE2EOpenSSHSignAndVerifyAllAlgos(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("status exited %d: stderr=%s stdout=%s", code, stderr, stdout)
 	}
-	for _, want := range []string{"running", "active", env.agentSock, "3"} {
+	for _, want := range []string{"running", "active", env.agentSock, "4"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("status output missing %q:\n%s", want, stdout)
 		}
@@ -525,6 +525,107 @@ func TestE2ECertMintStandardLoadAgentSignsLocally(t *testing.T) {
 	}
 }
 
+func TestE2ECertMintMLDSA87P384LoadAgentSignsLocally(t *testing.T) {
+	env := setupE2E(t, []string{crypto.AlgoMLDSA87P384})
+	ca := env.keys[crypto.AlgoMLDSA87P384]
+
+	pollCtx, stopPoll := context.WithCancel(context.Background())
+	var gotSummary inspect.Summary
+	var summaryOnce sync.Once
+	errCh, approved := startAutoApprover(pollCtx, t, env.engine, env.mac.ID, func(v signer.PendingView) error {
+		summaryOnce.Do(func() { gotSummary = v.Summary })
+		if v.Summary.Kind != inspect.KindSSHCertificate {
+			return fmt.Errorf("got kind %q, want %q", v.Summary.Kind, inspect.KindSSHCertificate)
+		}
+		return nil
+	})
+
+	keyPath := filepath.Join(env.dir, "ephem_mldsa87_p384")
+	code, stdout, stderr := runCLI(t,
+		"cert", "mint",
+		"--config-dir", env.configDir,
+		"--ca", ca.Fingerprint,
+		"--type", "mldsa87-p384",
+		"--principals", "gavin,builder",
+		"--key-id", "e2e-mldsa87-cert",
+		"--valid-for", "12h",
+		"--out", keyPath,
+		"--load-agent",
+	)
+	stopPoll()
+	if err := <-errCh; err != nil {
+		t.Fatalf("approver error: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("cert mint exited %d: stderr=%s stdout=%s", code, stderr, stdout)
+	}
+	if approved.Load() != 1 {
+		t.Fatalf("expected exactly 1 phone approval for cert mint, got %d", approved.Load())
+	}
+	if gotSummary.Kind != inspect.KindSSHCertificate {
+		t.Fatalf("phone saw kind %q, want %q", gotSummary.Kind, inspect.KindSSHCertificate)
+	}
+
+	certPath := keyPath + "-cert.pub"
+	inspectOut, err := exec.Command(openSSHKeygen, "-L", "-f", certPath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("ssh-keygen -L failed: %v\noutput: %s", err, inspectOut)
+	}
+	for _, want := range []string{
+		`Key ID: "e2e-mldsa87-cert"`,
+		"gavin",
+		"builder",
+		ca.Fingerprint,
+		"user certificate",
+	} {
+		if !strings.Contains(string(inspectOut), want) {
+			t.Errorf("ssh-keygen -L missing %q:\n%s", want, inspectOut)
+		}
+	}
+
+	addOut, addErr, err := runCmdWithAgent(t, env.agentSock, openSSHAdd, []string{"-L"}, nil)
+	if err != nil {
+		t.Fatalf("ssh-add -L failed: %v\nstdout: %s\nstderr: %s", err, addOut, addErr)
+	}
+	if !strings.Contains(string(addOut), crypto.AlgoMLDSA87P384Cert) {
+		t.Fatalf("ssh-add -L missing loaded ephemeral cert %s:\n%s", crypto.AlgoMLDSA87P384Cert, addOut)
+	}
+
+	msg := []byte("signed locally by mldsa87-p384 ephemeral cert without waking phone\n")
+	sigOut, sigErr, err := runCmdWithAgent(t, env.agentSock, openSSHKeygen, []string{
+		"-Y", "sign", "-f", certPath, "-n", "file",
+	}, msg)
+	if err != nil {
+		t.Fatalf("local cert sign failed: %v\nstdout: %s\nstderr: %s", err, sigOut, sigErr)
+	}
+	sigPath := filepath.Join(env.dir, "ephem_mldsa87.sig")
+	if err := os.WriteFile(sigPath, sigOut, 0o600); err != nil {
+		t.Fatalf("write sig: %v", err)
+	}
+	allowedPath := filepath.Join(env.dir, "ca_mldsa87.allowed_signers")
+	allowedLine := fmt.Sprintf("gavin cert-authority %s\n", ca.AuthLine)
+	if err := os.WriteFile(allowedPath, []byte(allowedLine), 0o600); err != nil {
+		t.Fatalf("write allowed_signers: %v", err)
+	}
+	vcmd := exec.Command(openSSHKeygen, "-Y", "verify", "-f", allowedPath, "-I", "gavin", "-n", "file", "-s", sigPath)
+	vcmd.Stdin = bytes.NewReader(msg)
+	verifyOut, err := vcmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("ssh-keygen -Y verify (cert-authority) failed: %v\noutput: %s", err, verifyOut)
+	}
+	if !strings.Contains(string(verifyOut), `Good "file" signature`) {
+		t.Fatalf("unexpected cert verify output: %s", verifyOut)
+	}
+
+	views, err := env.engine.PollPending(context.Background(), env.mac.ID, 0)
+	if err != nil {
+		t.Fatalf("PollPending after local sign: %v", err)
+	}
+	if len(views) != 0 {
+		t.Fatalf("expected 0 pending requests after local cert sign, got %d", len(views))
+	}
+}
+
 func TestE2ECertMintAllmyramDayKey(t *testing.T) {
 	env := setupE2E(t, []string{crypto.AlgoP384})
 	ca := env.keys[crypto.AlgoP384]
@@ -634,7 +735,7 @@ func buildAllmyramSinkPayload(ownerBlob []byte, signed uint64, nodeKey []byte) [
 }
 
 func TestE2EAllmyramWirePayloads(t *testing.T) {
-	algos := []string{crypto.AlgoP384, crypto.AlgoMLDSA44Ed25519}
+	algos := []string{crypto.AlgoP384, crypto.AlgoMLDSA44Ed25519, crypto.AlgoMLDSA87P384}
 	env := setupE2E(t, algos)
 
 	clientKP, err := crypto.GenerateKey(crypto.AlgoEd25519)

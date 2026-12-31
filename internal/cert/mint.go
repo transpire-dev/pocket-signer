@@ -34,6 +34,7 @@ var certAlgorithms = map[string]struct{}{
 	ssh.CertAlgoECDSA521v01:       {},
 	ssh.CertAlgoRSAv01:            {},
 	crypto.AlgoMLDSA44Ed25519Cert: {},
+	crypto.AlgoMLDSA87P384Cert:    {},
 }
 
 // MintStandardOptions configures MintStandardUserCert.
@@ -81,10 +82,12 @@ func NormalizeSubjectAlgo(name string) (string, error) {
 		return crypto.AlgoP521, nil
 	case "mldsa44-ed25519", crypto.AlgoMLDSA44Ed25519:
 		return crypto.AlgoMLDSA44Ed25519, nil
+	case "mldsa87-p384", crypto.AlgoMLDSA87P384:
+		return crypto.AlgoMLDSA87P384, nil
 	case "ed25519", crypto.AlgoEd25519:
 		return crypto.AlgoEd25519, nil
 	default:
-		return "", fmt.Errorf("cert: unsupported subject key algorithm %q (want p384, p521, mldsa44-ed25519, or ed25519)", name)
+		return "", fmt.Errorf("cert: unsupported subject key algorithm %q (want p384, p521, mldsa44-ed25519, mldsa87-p384, or ed25519)", name)
 	}
 }
 

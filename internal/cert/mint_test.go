@@ -269,6 +269,8 @@ func TestNormalizeSubjectAlgo(t *testing.T) {
 		{crypto.AlgoP521, crypto.AlgoP521, false},
 		{"mldsa44-ed25519", crypto.AlgoMLDSA44Ed25519, false},
 		{crypto.AlgoMLDSA44Ed25519, crypto.AlgoMLDSA44Ed25519, false},
+		{"mldsa87-p384", crypto.AlgoMLDSA87P384, false},
+		{crypto.AlgoMLDSA87P384, crypto.AlgoMLDSA87P384, false},
 		{"ed25519", crypto.AlgoEd25519, false},
 		{crypto.AlgoEd25519, crypto.AlgoEd25519, false},
 		{"rsa", "", true},
@@ -296,8 +298,8 @@ func TestMintStandardUserCertMatrix(t *testing.T) {
 	keygen := requireOpenSSH106(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
-	subjectAlgos := []string{"p384", "p521", "mldsa44-ed25519", "ed25519"}
-	caAlgos := []string{crypto.AlgoP384, crypto.AlgoP521, crypto.AlgoMLDSA44Ed25519}
+	subjectAlgos := []string{"p384", "p521", "mldsa44-ed25519", "mldsa87-p384", "ed25519"}
+	caAlgos := []string{crypto.AlgoP384, crypto.AlgoP521, crypto.AlgoMLDSA44Ed25519, crypto.AlgoMLDSA87P384}
 
 	for _, caAlgo := range caAlgos {
 		pa, cas := newTestPhoneAgent(t, now, caAlgo)
@@ -505,37 +507,50 @@ func TestMintCASelectionAndSkipsEphemeralCerts(t *testing.T) {
 	})
 
 	t.Run("skips_loaded_ephemeral_cert", func(t *testing.T) {
-		pa, cas := newTestPhoneAgent(t, now, crypto.AlgoP384)
-		ca := cas[0]
+		for _, tc := range []struct {
+			name        string
+			caAlgo      string
+			subjectAlgo string
+		}{
+			{"p384", crypto.AlgoP384, "p384"},
+			{"mldsa87-p384", crypto.AlgoMLDSA87P384, "mldsa87-p384"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				pa, cas := newTestPhoneAgent(t, now, tc.caAlgo)
+				ca := cas[0]
 
-		// First mint an ephemeral cert and register it on the daemon so agent.List()
-		// offers both the certificate AND the raw CA key.
-		first, err := cert.MintStandardUserCert(cert.MintStandardOptions{
-			AgentSocket: pa.daemon.AgentSocketPath(),
-			KeyID:       "ephemeral-1",
-			Principals:  []string{"gavin"},
-			Now:         func() time.Time { return now },
-		})
-		if err != nil {
-			t.Fatalf("first mint: %v", err)
-		}
-		ctrl := agent.NewControlClient(pa.daemon.ControlSocketPath())
-		if err := ctrl.RegisterEphemeralCert(first.SubjectAlgo, first.PrivateEnvelope, first.CertBlob, first.ValidBefore, "ephemeral-1"); err != nil {
-			t.Fatalf("RegisterEphemeralCert: %v", err)
-		}
+				// First mint an ephemeral cert and register it on the daemon so agent.List()
+				// offers both the certificate AND the raw CA key.
+				first, err := cert.MintStandardUserCert(cert.MintStandardOptions{
+					AgentSocket: pa.daemon.AgentSocketPath(),
+					SubjectAlgo: tc.subjectAlgo,
+					KeyID:       "ephemeral-1",
+					Principals:  []string{"gavin"},
+					Now:         func() time.Time { return now },
+				})
+				if err != nil {
+					t.Fatalf("first mint: %v", err)
+				}
+				ctrl := agent.NewControlClient(pa.daemon.ControlSocketPath())
+				if err := ctrl.RegisterEphemeralCert(first.SubjectAlgo, first.PrivateEnvelope, first.CertBlob, first.ValidBefore, "ephemeral-1"); err != nil {
+					t.Fatalf("RegisterEphemeralCert: %v", err)
+				}
 
-		// Second mint without CAFingerprint must skip the cert and pick the raw CA key.
-		second, err := cert.MintStandardUserCert(cert.MintStandardOptions{
-			AgentSocket: pa.daemon.AgentSocketPath(),
-			KeyID:       "ephemeral-2",
-			Principals:  []string{"gavin"},
-			Now:         func() time.Time { return now },
-		})
-		if err != nil {
-			t.Fatalf("second mint failed when ephemeral cert was loaded: %v", err)
-		}
-		if second.CAFingerprint != ca.Fingerprint {
-			t.Fatalf("CAFingerprint = %q, want %q", second.CAFingerprint, ca.Fingerprint)
+				// Second mint without CAFingerprint must skip the cert and pick the raw CA key.
+				second, err := cert.MintStandardUserCert(cert.MintStandardOptions{
+					AgentSocket: pa.daemon.AgentSocketPath(),
+					SubjectAlgo: tc.subjectAlgo,
+					KeyID:       "ephemeral-2",
+					Principals:  []string{"gavin"},
+					Now:         func() time.Time { return now },
+				})
+				if err != nil {
+					t.Fatalf("second mint failed when ephemeral cert was loaded: %v", err)
+				}
+				if second.CAFingerprint != ca.Fingerprint {
+					t.Fatalf("CAFingerprint = %q, want %q", second.CAFingerprint, ca.Fingerprint)
+				}
+			})
 		}
 	})
 }
