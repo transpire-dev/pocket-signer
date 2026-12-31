@@ -190,7 +190,7 @@ func TestControlPairingFlowSingleUseAndIsolation(t *testing.T) {
 			Fingerprint:   kp.Fingerprint,
 		},
 	})
-	if pairResp.MacID == "" || pairResp.MacName != "Gavin-MacBook" {
+	if pairResp.HostID == "" || pairResp.HostName != "Gavin-MacBook" {
 		t.Fatalf("unexpected pairResp metadata: %+v", pairResp)
 	}
 	if pairResp.SigningAddr == "" || pairResp.SigningAddr != h.daemon.SigningAddr() {
@@ -671,7 +671,7 @@ func TestControlPairingClaimStopsTimeoutExpiry(t *testing.T) {
 		ListenPairing: func(_ context.Context, onConn func(*transport.PeerConn)) (transport.Listener, error) {
 			return memNet.ListenPairing(onConn)
 		},
-		MacName: "Test-Mac",
+		HostName: "Test-Host",
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -775,7 +775,7 @@ func TestControlStartPairRacingWithDaemonCloseDoesNotLeakListener(t *testing.T) 
 			<-releaseListenPairing
 			return tl, nil
 		},
-		MacName: "Test-Mac",
+		HostName: "Test-Host",
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -868,7 +868,7 @@ func TestDaemonConcurrentStartCloseAndIncomingConnections(t *testing.T) {
 			ListenPairing: func(_ context.Context, onConn func(*transport.PeerConn)) (transport.Listener, error) {
 				return memNet.ListenPairing(onConn)
 			},
-			MacName: "Race-Mac",
+			HostName: "Race-Host",
 		})
 		if err != nil {
 			_ = os.RemoveAll(dir)
@@ -957,7 +957,7 @@ func TestControlPairingRollsBackDeviceWhenListenSigningFails(t *testing.T) {
 		ListenPairing: func(_ context.Context, onConn func(*transport.PeerConn)) (transport.Listener, error) {
 			return memNet.ListenPairing(onConn)
 		},
-		MacName: "Test-Mac",
+		HostName: "Test-Host",
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -1272,7 +1272,7 @@ func TestControlPairingWaitsForClientToReceiveResponseBeforeClosingListener(t *t
 			pairingLn = newAsyncPairingListener("async-pair-addr", onConn)
 			return pairingLn, nil
 		},
-		MacName: "Test-Mac",
+		HostName: "Test-Host",
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -1331,7 +1331,7 @@ func TestControlPairingWaitsForClientToReceiveResponseBeforeClosingListener(t *t
 		_ = conn.Close()
 		t.Fatalf("ReadFrame pair_response failed (listener closed too early): %v", err)
 	}
-	if resp.Type != protocol.TypePairResponse || resp.SigningAddr == "" || resp.MacID == "" {
+	if resp.Type != protocol.TypePairResponse || resp.SigningAddr == "" || resp.HostID == "" {
 		_ = conn.Close()
 		t.Fatalf("unexpected pair_response: %+v", resp)
 	}
@@ -1376,7 +1376,7 @@ func TestControlPairingDrainTimeoutBoundsStalledClient(t *testing.T) {
 			return pairingLn, nil
 		},
 		PairingDrainTimeout: 80 * time.Millisecond,
-		MacName:             "Test-Mac",
+		HostName:            "Test-Host",
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -1466,7 +1466,7 @@ func TestControlPairingErrorResponseWaitsForClientReadBeforeClosingListener(t *t
 			pairingLn = newAsyncPairingListener("async-pair-err", onConn)
 			return pairingLn, nil
 		},
-		MacName: "Test-Mac",
+		HostName: "Test-Host",
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -1560,7 +1560,7 @@ func TestControlDaemonCloseUnblocksPairingDrain(t *testing.T) {
 			return pairingLn, nil
 		},
 		PairingDrainTimeout: 5 * time.Second,
-		MacName:             "Test-Mac",
+		HostName:            "Test-Host",
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)

@@ -17,8 +17,8 @@ const (
 	stateFileName     = "state.json"
 )
 
-// PairedMac describes a Mac agent paired with this phone signer.
-type PairedMac struct {
+// PairedHost describes a host agent (macOS or Linux) paired with this phone signer.
+type PairedHost struct {
 	ID             string     `json:"id"`
 	Name           string     `json:"name"`
 	SigningAddr    string     `json:"signing_addr"`
@@ -27,22 +27,22 @@ type PairedMac struct {
 	LastSyncedAt   *time.Time `json:"last_synced_at,omitempty"`
 }
 
-func clonePairedMac(m PairedMac) PairedMac {
-	if m.SyncedKeyCount != nil {
-		c := *m.SyncedKeyCount
-		m.SyncedKeyCount = &c
+func clonePairedHost(h PairedHost) PairedHost {
+	if h.SyncedKeyCount != nil {
+		c := *h.SyncedKeyCount
+		h.SyncedKeyCount = &c
 	}
-	if m.LastSyncedAt != nil {
-		t := *m.LastSyncedAt
-		m.LastSyncedAt = &t
+	if h.LastSyncedAt != nil {
+		t := *h.LastSyncedAt
+		h.LastSyncedAt = &t
 	}
-	return m
+	return h
 }
 
 type phoneState struct {
 	DeviceID string                   `json:"device_id"`
 	Keys     []protocol.PublicKeyInfo `json:"keys"`
-	Macs     []PairedMac              `json:"macs"`
+	Hosts    []PairedHost             `json:"hosts"`
 }
 
 func ensurePrivateDir(dir string) error {
@@ -100,8 +100,8 @@ func loadState(path string) (phoneState, bool, error) {
 	if st.Keys == nil {
 		st.Keys = []protocol.PublicKeyInfo{}
 	}
-	if st.Macs == nil {
-		st.Macs = []PairedMac{}
+	if st.Hosts == nil {
+		st.Hosts = []PairedHost{}
 	}
 	return st, true, nil
 }
@@ -110,8 +110,8 @@ func saveState(path string, st phoneState) error {
 	if st.Keys == nil {
 		st.Keys = []protocol.PublicKeyInfo{}
 	}
-	if st.Macs == nil {
-		st.Macs = []PairedMac{}
+	if st.Hosts == nil {
+		st.Hosts = []PairedHost{}
 	}
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {

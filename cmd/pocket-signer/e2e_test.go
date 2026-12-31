@@ -68,7 +68,7 @@ type e2eEnv struct {
 	store      *state.Store
 	daemon     *agent.Daemon
 	engine     *signer.Engine
-	mac        signer.PairedMac
+	mac        signer.PairedHost
 	deviceID   string
 	keys       map[string]keyInfo // keyed by canonical algorithm
 	cancel     context.CancelFunc
@@ -121,8 +121,8 @@ func setupE2E(t *testing.T, algos []string) *e2eEnv {
 		PushFactory: push.ForDevice,
 		SignTimeout: 30 * time.Second,
 		Logf:        func(string, ...any) {},
-		MacID:       "mac-e2e",
-		MacName:     "e2e-mac",
+		HostID:      "host-e2e",
+		HostName:    "e2e-host",
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -179,7 +179,7 @@ func setupE2E(t *testing.T, algos []string) *e2eEnv {
 
 	var (
 		pairErr error
-		paired  signer.PairedMac
+		paired  signer.PairedHost
 		wg      sync.WaitGroup
 	)
 	wg.Add(1)
@@ -976,8 +976,8 @@ func TestE2EPairCLIAndOfflineStatus(t *testing.T) {
 		},
 		PushFactory: push.ForDevice,
 		Logf:        func(string, ...any) {},
-		MacID:       "mac-pair-cli",
-		MacName:     "pair-cli-mac",
+		HostID:      "host-pair-cli",
+		HostName:    "pair-cli-host",
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)

@@ -207,8 +207,8 @@ build_slice() {
         _ps_rename_key \
         _ps_list_keys \
         _ps_pair \
-        _ps_list_macs \
-        _ps_unpair_mac \
+        _ps_list_hosts \
+        _ps_unpair_host \
         _ps_sync_keys \
         _ps_poll_pending \
         _ps_prepare_swift_sign \

@@ -50,13 +50,13 @@ Commands:
   keygen --algo p384|p521|mldsa44-ed25519|mldsa87-p384 --label NAME
                                                 Generate and store a signing key
   keys                                          List stored public keys
-  pair --uri <pocketsigner://...> [--name NAME] Pair with a Mac agent
-  macs                                          List paired Macs
-  sync --mac <id>                               Sync local public keys to a Mac
-  poll --mac <id> [--wait 10]                   Poll pending signing requests
-  approve --mac <id> --req <id>                 Approve a pending signing request
-  reject --mac <id> --req <id> [--reason TEXT]  Reject a pending signing request
-  watch --mac <id> [--auto-approve]             Long-poll and inspect/approve/reject requests`)
+  pair --uri <pocketsigner://...> [--name NAME] Pair with a host agent
+  hosts                                         List paired hosts
+  sync --host <id>                              Sync local public keys to a host
+  poll --host <id> [--wait 10]                  Poll pending signing requests
+  approve --host <id> --req <id>                Approve a pending signing request
+  reject --host <id> --req <id> [--reason TEXT] Reject a pending signing request
+  watch --host <id> [--auto-approve]            Long-poll and inspect/approve/reject requests`)
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -103,8 +103,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return cmdKeys(eng, stdout)
 	case "pair":
 		return cmdPair(ctx, eng, cmdArgs, stdout, stderr)
-	case "macs":
-		return cmdMacs(eng, stdout)
+	case "hosts":
+		return cmdHosts(eng, stdout)
 	case "sync":
 		return cmdSync(ctx, eng, cmdArgs, stdout, stderr)
 	case "poll":
@@ -197,7 +197,7 @@ func cmdPair(ctx context.Context, eng *signer.Engine, args []string, stdout, std
 	fs := flag.NewFlagSet("pair", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	uri := fs.String("uri", "", "pocketsigner://pair?... URI")
-	name := fs.String("name", "", "device name shown on Mac")
+	name := fs.String("name", "", "device name shown on host")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -213,26 +213,26 @@ func cmdPair(ctx context.Context, eng *signer.Engine, args []string, stdout, std
 		}
 	}
 
-	mac, err := eng.Pair(ctx, *uri, devName, "")
+	host, err := eng.Pair(ctx, *uri, devName, "")
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "Paired with Mac\n  id:           %s\n  name:         %s\n  signing_addr: %s\n",
-		mac.ID, mac.Name, transport.Redact(mac.SigningAddr, mac.SigningAddr))
+	fmt.Fprintf(stdout, "Paired with host\n  id:           %s\n  name:         %s\n  signing_addr: %s\n",
+		host.ID, host.Name, transport.Redact(host.SigningAddr, host.SigningAddr))
 	return nil
 }
 
-func cmdMacs(eng *signer.Engine, stdout io.Writer) error {
-	macs, err := eng.ListMacs()
+func cmdHosts(eng *signer.Engine, stdout io.Writer) error {
+	hosts, err := eng.ListHosts()
 	if err != nil {
 		return err
 	}
-	if len(macs) == 0 {
-		fmt.Fprintln(stdout, "No paired Macs.")
+	if len(hosts) == 0 {
+		fmt.Fprintln(stdout, "No paired hosts.")
 		return nil
 	}
-	for _, m := range macs {
-		fmt.Fprintf(stdout, "%s  %s  paired=%s\n", m.ID, m.Name, m.PairedAt.UTC().Format(time.RFC3339))
+	for _, h := range hosts {
+		fmt.Fprintf(stdout, "%s  %s  paired=%s\n", h.ID, h.Name, h.PairedAt.UTC().Format(time.RFC3339))
 	}
 	return nil
 }
@@ -240,36 +240,36 @@ func cmdMacs(eng *signer.Engine, stdout io.Writer) error {
 func cmdSync(ctx context.Context, eng *signer.Engine, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	macID := fs.String("mac", "", "paired Mac ID")
+	hostID := fs.String("host", "", "paired host ID")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *macID == "" {
-		return errors.New("sync requires --mac")
+	if *hostID == "" {
+		return errors.New("sync requires --host")
 	}
-	if err := eng.SyncKeys(ctx, *macID, ""); err != nil {
+	if err := eng.SyncKeys(ctx, *hostID, ""); err != nil {
 		return err
 	}
 	keys, err := eng.ListKeys()
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "Synced %d key(s) to %s\n", len(keys), *macID)
+	fmt.Fprintf(stdout, "Synced %d key(s) to %s\n", len(keys), *hostID)
 	return nil
 }
 
 func cmdPoll(ctx context.Context, eng *signer.Engine, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("poll", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	macID := fs.String("mac", "", "paired Mac ID")
+	hostID := fs.String("host", "", "paired host ID")
 	waitSec := fs.Int("wait", 10, "long-poll wait seconds")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *macID == "" {
-		return errors.New("poll requires --mac")
+	if *hostID == "" {
+		return errors.New("poll requires --host")
 	}
-	views, err := eng.PollPending(ctx, *macID, *waitSec)
+	views, err := eng.PollPending(ctx, *hostID, *waitSec)
 	if err != nil {
 		return err
 	}
@@ -286,16 +286,16 @@ func cmdPoll(ctx context.Context, eng *signer.Engine, args []string, stdout, std
 func cmdApprove(ctx context.Context, eng *signer.Engine, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	macID := fs.String("mac", "", "paired Mac ID")
+	hostID := fs.String("host", "", "paired host ID")
 	reqID := fs.String("req", "", "request ID")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *macID == "" || *reqID == "" {
-		return errors.New("approve requires --mac and --req")
+	if *hostID == "" || *reqID == "" {
+		return errors.New("approve requires --host and --req")
 	}
 
-	views, err := eng.PollPending(ctx, *macID, 0)
+	views, err := eng.PollPending(ctx, *hostID, 0)
 	if err != nil {
 		return err
 	}
@@ -307,10 +307,10 @@ func cmdApprove(ctx context.Context, eng *signer.Engine, args []string, stdout, 
 		}
 	}
 	if found == nil {
-		return fmt.Errorf("request %s not found among pending challenges on %s", *reqID, *macID)
+		return fmt.Errorf("request %s not found among pending challenges on %s", *reqID, *hostID)
 	}
 	printPendingView(stdout, *found)
-	if err := eng.Approve(ctx, *macID, *reqID); err != nil {
+	if err := eng.Approve(ctx, *hostID, *reqID); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "Approved request %s\n", *reqID)
@@ -320,16 +320,16 @@ func cmdApprove(ctx context.Context, eng *signer.Engine, args []string, stdout, 
 func cmdReject(ctx context.Context, eng *signer.Engine, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("reject", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	macID := fs.String("mac", "", "paired Mac ID")
+	hostID := fs.String("host", "", "paired host ID")
 	reqID := fs.String("req", "", "request ID")
 	reason := fs.String("reason", "rejected by user", "rejection reason")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *macID == "" || *reqID == "" {
-		return errors.New("reject requires --mac and --req")
+	if *hostID == "" || *reqID == "" {
+		return errors.New("reject requires --host and --req")
 	}
-	if err := eng.Reject(ctx, *macID, *reqID, *reason); err != nil {
+	if err := eng.Reject(ctx, *hostID, *reqID, *reason); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "Rejected request %s\n", *reqID)
@@ -339,22 +339,22 @@ func cmdReject(ctx context.Context, eng *signer.Engine, args []string, stdout, s
 func cmdWatch(ctx context.Context, eng *signer.Engine, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	macID := fs.String("mac", "", "paired Mac ID")
+	hostID := fs.String("host", "", "paired host ID")
 	autoApprove := fs.Bool("auto-approve", false, "automatically approve all incoming requests")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *macID == "" {
-		return errors.New("watch requires --mac")
+	if *hostID == "" {
+		return errors.New("watch requires --host")
 	}
 
 	reader := bufio.NewReader(stdin)
-	fmt.Fprintf(stdout, "Watching %s for signing requests (Ctrl+C to stop)...\n", *macID)
+	fmt.Fprintf(stdout, "Watching %s for signing requests (Ctrl+C to stop)...\n", *hostID)
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil
 		}
-		views, err := eng.PollPending(ctx, *macID, 20)
+		views, err := eng.PollPending(ctx, *hostID, 20)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -371,7 +371,7 @@ func cmdWatch(ctx context.Context, eng *signer.Engine, args []string, stdin io.R
 			printPendingView(stdout, v)
 			reqID := v.Challenge.RequestID
 			if *autoApprove {
-				if err := eng.Approve(ctx, *macID, reqID); err != nil {
+				if err := eng.Approve(ctx, *hostID, reqID); err != nil {
 					fmt.Fprintf(stderr, "approve %s error: %v\n", reqID, err)
 				} else {
 					fmt.Fprintf(stdout, "Auto-approved %s\n", reqID)
@@ -386,13 +386,13 @@ func cmdWatch(ctx context.Context, eng *signer.Engine, args []string, stdin io.R
 			}
 			switch strings.ToLower(strings.TrimSpace(line)) {
 			case "a", "approve", "y", "yes":
-				if err := eng.Approve(ctx, *macID, reqID); err != nil {
+				if err := eng.Approve(ctx, *hostID, reqID); err != nil {
 					fmt.Fprintf(stderr, "approve %s error: %v\n", reqID, err)
 				} else {
 					fmt.Fprintf(stdout, "Approved %s\n", reqID)
 				}
 			case "r", "reject", "n", "no":
-				if err := eng.Reject(ctx, *macID, reqID, "rejected in pocket-signer-sim watch"); err != nil {
+				if err := eng.Reject(ctx, *hostID, reqID, "rejected in pocket-signer-sim watch"); err != nil {
 					fmt.Fprintf(stderr, "reject %s error: %v\n", reqID, err)
 				} else {
 					fmt.Fprintf(stdout, "Rejected %s\n", reqID)

@@ -19,7 +19,7 @@ func cmdPair(defaultDir string, args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	configDir := fs.String("config-dir", defaultDir, "config/state directory")
 	ctrlOverride := fs.String("control-socket", "", "override control socket path")
-	name := fs.String("name", "", "Mac display label shown on the phone")
+	name := fs.String("name", "", "host display label shown on the phone")
 	timeout := fs.Duration("timeout", 2*time.Minute, "pairing window duration")
 	if err := fs.Parse(args); err != nil {
 		return err

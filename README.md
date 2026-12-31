@@ -2,7 +2,7 @@
 
 An iPhone-backed SSH and short-lived certificate signer for post-quantum hybrid (**ML-DSA-87 + P-384**, **ML-DSA-44 + Ed25519**) and **NIST P-384 / P-521** keys, using Face ID, Apple Secure Enclave / device-only iOS Keychain storage, and `tailcat`.
 
-Long-lived SSH private keys stay off your development Mac and live on your iPhone. Before unlocking a key, the iPhone parses the raw SSH signing payload itself (`internal/inspect`) and shows you a phone-verified breakdown of what you are signing.
+Long-lived SSH private keys stay off your development machine (macOS or Linux) and live on your iPhone. Before unlocking a key, the iPhone parses the raw SSH signing payload itself (`internal/inspect`) and shows you a phone-verified breakdown of what you are signing.
 
 ## Supported Algorithms
 
@@ -17,14 +17,14 @@ Every key in the iOS app displays an honest badge (**Secure Enclave** vs **Keych
 
 ## Quickstart
 
-### 1. Build the Mac CLI and Simulator
+### 1. Build the Host CLI and Simulator (macOS or Linux)
 
 ```bash
 go build -o ./bin/pocket-signer ./cmd/pocket-signer
 go build -o ./bin/pocket-signer-sim ./cmd/pocket-signer-sim
 ```
 
-### 2. Start the Mac SSH Agent
+### 2. Start the SSH Agent
 
 ```bash
 ./bin/pocket-signer agent
@@ -45,13 +45,13 @@ You can inspect daemon health and cached keys at any time:
 
 ### 3. Pair Your iPhone
 
-Build and install the iOS app following [ios/README.md](ios/README.md), generate a key in the **Keys** tab, then run on your Mac:
+Build and install the iOS app following [ios/README.md](ios/README.md), generate a key in the **Keys** tab, then run on your macOS or Linux host:
 
 ```bash
-./bin/pocket-signer pair --name "Work Mac"
+./bin/pocket-signer pair --name "Work Laptop"
 ```
 
-Scan the terminal QR code (or paste the printed `pocketsigner://pair?...` URI) in the iOS app's **Macs** tab. Public keys are cached locally on the Mac so `ssh-add -l` and SSH key negotiation never wake the phone.
+Scan the terminal QR code (or paste the printed `pocketsigner://pair?...` URI) in the iOS app's **Macs** tab. Public keys are cached locally on the host so `ssh-add -l` and SSH key negotiation never wake the phone.
 
 ### 4. Recommended Workflow: Daily Short-Lived Certificates
 
@@ -101,25 +101,25 @@ This writes `~/.config/allmyram/day-key` (`0600`) and `day-key-cert.pub` (`0644`
 You can exercise the full pairing, inspection, signing, and certificate workflow locally without an iPhone:
 
 ```bash
-# Terminal 1: start the Mac agent
+# Terminal 1: start the host agent
 ./bin/pocket-signer agent
 
 # Terminal 2: generate a simulator key and pair
 ./bin/pocket-signer-sim init
 ./bin/pocket-signer-sim keygen --algo mldsa87-p384 --label "Sim PQ"
 
-# Start pairing on the Mac, copy the pocketsigner://pair URI, then:
+# Start pairing on the host, copy the pocketsigner://pair URI, then:
 ./bin/pocket-signer-sim pair --uri 'pocketsigner://pair?...' --name "DryRunSim"
 
 # Watch and interactively approve/reject incoming requests:
-./bin/pocket-signer-sim watch --mac <mac-id>
+./bin/pocket-signer-sim watch --host <host-id>
 ```
 
 ## Wake-Up / Push Notification Modes
 
 iOS suspends background apps aggressively. Push notifications are strictly optional and **never contain challenges, hostnames, keys, or signatures**—only a minimal wake-up ping with a `request_id` deep link (`pocketsigner://approve?req=<id>`).
 
-Configure per-device push mode on your Mac:
+Configure per-device push mode on your host:
 
 ```bash
 # Default: no push (pull manually or use daily short-lived certs)

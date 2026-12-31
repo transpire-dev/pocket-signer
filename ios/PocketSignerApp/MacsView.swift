@@ -11,7 +11,7 @@ struct MacsView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if appState.macs.isEmpty {
+                if appState.hosts.isEmpty {
                     ContentUnavailableView(
                         "No Paired Macs",
                         systemImage: "desktopcomputer",
@@ -19,12 +19,12 @@ struct MacsView: View {
                     )
                 } else {
                     List {
-                        ForEach(appState.macs) { mac in
+                        ForEach(appState.hosts) { host in
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
-                                    Text(mac.name)
+                                    Text(host.name)
                                         .font(.headline)
-                                    if mac.id == appState.selectedMacID {
+                                    if host.id == appState.selectedHostID {
                                         Text("Active")
                                             .font(.caption2.weight(.semibold))
                                             .padding(.horizontal, 6)
@@ -36,23 +36,23 @@ struct MacsView: View {
                                     Spacer()
                                 }
 
-                                Text("ID: \(mac.id)")
+                                Text("ID: \(host.id)")
                                     .font(.caption2.monospaced())
                                     .foregroundStyle(.secondary)
 
-                                Text("Paired \(mac.pairedAt.formatted(date: .abbreviated, time: .shortened))")
+                                Text("Paired \(host.pairedAt.formatted(date: .abbreviated, time: .shortened))")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
 
-                                MacSyncStatusLabel(
-                                    syncedKeyCount: mac.syncedKeyCount,
+                                HostSyncStatusLabel(
+                                    syncedKeyCount: host.syncedKeyCount,
                                     localKeyCount: appState.keys.count,
-                                    lastSyncedAt: mac.lastSyncedAt
+                                    lastSyncedAt: host.lastSyncedAt
                                 )
 
                                 HStack(spacing: 10) {
                                     Button {
-                                        Task { await appState.syncKeys(macID: mac.id) }
+                                        Task { await appState.syncKeys(hostID: host.id) }
                                     } label: {
                                         Label("Sync Keys", systemImage: "arrow.triangle.2.circlepath")
                                             .font(.caption)
@@ -60,9 +60,9 @@ struct MacsView: View {
                                     .buttonStyle(.bordered)
                                     .disabled(appState.isBusy)
 
-                                    if mac.id != appState.selectedMacID {
+                                    if host.id != appState.selectedHostID {
                                         Button("Select") {
-                                            Task { await appState.selectMac(mac.id) }
+                                            Task { await appState.selectHost(host.id) }
                                         }
                                         .font(.caption)
                                         .buttonStyle(.bordered)
@@ -74,7 +74,7 @@ struct MacsView: View {
                             .padding(.vertical, 4)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button(role: .destructive) {
-                                    Task { await appState.unpairMac(mac) }
+                                    Task { await appState.unpairHost(host) }
                                 } label: {
                                     Label("Unpair", systemImage: "trash")
                                 }
@@ -188,7 +188,7 @@ private struct PairMacSheet: View {
     }
 }
 
-private struct MacSyncStatusLabel: View {
+private struct HostSyncStatusLabel: View {
     let syncedKeyCount: Int?
     let localKeyCount: Int
     let lastSyncedAt: Date?

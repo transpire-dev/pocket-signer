@@ -114,8 +114,8 @@ func startTestMac(t *testing.T) *testMac {
 		PushFactory: func(state.Config, state.Device) (push.Notifier, error) {
 			return noopNotifier{}, nil
 		},
-		MacID:   "mac-mobile-1",
-		MacName: "Mobile Test Mac",
+		HostID:   "host-mobile-1",
+		HostName: "Mobile Test Host",
 		Logf:    func(string, ...any) {},
 	})
 	if err != nil {
@@ -162,8 +162,8 @@ func TestUninitializedBridgeErrorsAndPureInspect(t *testing.T) {
 	if _, err := ListKeys(); !errors.Is(err, ErrNotInitialized) {
 		t.Fatalf("ListKeys before Init err = %v, want ErrNotInitialized", err)
 	}
-	if _, err := ListMacs(); !errors.Is(err, ErrNotInitialized) {
-		t.Fatalf("ListMacs before Init err = %v, want ErrNotInitialized", err)
+	if _, err := ListHosts(); !errors.Is(err, ErrNotInitialized) {
+		t.Fatalf("ListHosts before Init err = %v, want ErrNotInitialized", err)
 	}
 	if _, err := GenerateKey(crypto.AlgoMLDSA44Ed25519, "k"); !errors.Is(err, ErrNotInitialized) {
 		t.Fatalf("GenerateKey before Init err = %v, want ErrNotInitialized", err)
@@ -183,8 +183,8 @@ func TestUninitializedBridgeErrorsAndPureInspect(t *testing.T) {
 	if _, err := Pair("pocketsigner://pair?v=1", "iPhone", ""); !errors.Is(err, ErrNotInitialized) {
 		t.Fatalf("Pair before Init err = %v, want ErrNotInitialized", err)
 	}
-	if err := UnpairMac("mac-1"); !errors.Is(err, ErrNotInitialized) {
-		t.Fatalf("UnpairMac before Init err = %v, want ErrNotInitialized", err)
+	if err := UnpairHost("host-1"); !errors.Is(err, ErrNotInitialized) {
+		t.Fatalf("UnpairHost before Init err = %v, want ErrNotInitialized", err)
 	}
 	if err := SyncKeys("mac-1", ""); !errors.Is(err, ErrNotInitialized) {
 		t.Fatalf("SyncKeys before Init err = %v, want ErrNotInitialized", err)
@@ -285,8 +285,8 @@ func TestMobileBridgeEndToEnd(t *testing.T) {
 	if raw, err := ListKeys(); err != nil || string(raw) != "[]" {
 		t.Fatalf("initial ListKeys = %q, %v; want []", string(raw), err)
 	}
-	if raw, err := ListMacs(); err != nil || string(raw) != "[]" {
-		t.Fatalf("initial ListMacs = %q, %v; want []", string(raw), err)
+	if raw, err := ListHosts(); err != nil || string(raw) != "[]" {
+		t.Fatalf("initial ListHosts = %q, %v; want []", string(raw), err)
 	}
 
 	// 1. Generate ssh-mldsa44-ed25519 in Go (Swift stores private_envelope in Keychain).
@@ -411,21 +411,21 @@ func TestMobileBridgeEndToEnd(t *testing.T) {
 	if err := <-waitDone; err != nil {
 		t.Fatalf("WaitPair: %v", err)
 	}
-	var paired signer.PairedMac
+	var paired signer.PairedHost
 	if err := json.Unmarshal(pairedJSON, &paired); err != nil {
-		t.Fatalf("unmarshal PairedMac: %v", err)
+		t.Fatalf("unmarshal PairedHost: %v", err)
 	}
-	if paired.ID != "mac-mobile-1" {
-		t.Fatalf("paired.ID = %q, want mac-mobile-1", paired.ID)
+	if paired.ID != "host-mobile-1" {
+		t.Fatalf("paired.ID = %q, want host-mobile-1", paired.ID)
 	}
 
-	macsJSON, err := ListMacs()
+	hostsJSON, err := ListHosts()
 	if err != nil {
-		t.Fatalf("ListMacs: %v", err)
+		t.Fatalf("ListHosts: %v", err)
 	}
-	var macs []signer.PairedMac
-	if err := json.Unmarshal(macsJSON, &macs); err != nil || len(macs) != 1 {
-		t.Fatalf("ListMacs = %+v, %v; want 1", macs, err)
+	var hosts []signer.PairedHost
+	if err := json.Unmarshal(hostsJSON, &hosts); err != nil || len(hosts) != 1 {
+		t.Fatalf("ListHosts = %+v, %v; want 1", hosts, err)
 	}
 
 	// PollPending with nothing queued returns [].
@@ -792,15 +792,15 @@ func TestMobileBridgeEndToEnd(t *testing.T) {
 		t.Fatalf("Mac cached keys missing renamed P-384 label: %+v", macKeys)
 	}
 
-	// 10. UnpairMac removes Mac and clears pending state.
-	if err := UnpairMac(paired.ID); err != nil {
-		t.Fatalf("UnpairMac: %v", err)
+	// 10. UnpairHost removes host and clears pending state.
+	if err := UnpairHost(paired.ID); err != nil {
+		t.Fatalf("UnpairHost: %v", err)
 	}
-	if raw, err := ListMacs(); err != nil || string(raw) != "[]" {
-		t.Fatalf("ListMacs after unpair = %q, %v; want []", string(raw), err)
+	if raw, err := ListHosts(); err != nil || string(raw) != "[]" {
+		t.Fatalf("ListHosts after unpair = %q, %v; want []", string(raw), err)
 	}
-	if _, err := PollPending(paired.ID, 0); !errors.Is(err, signer.ErrMacNotFound) {
-		t.Fatalf("PollPending after unpair err = %v, want ErrMacNotFound", err)
+	if _, err := PollPending(paired.ID, 0); !errors.Is(err, signer.ErrHostNotFound) {
+		t.Fatalf("PollPending after unpair err = %v, want ErrHostNotFound", err)
 	}
 }
 
@@ -831,23 +831,23 @@ func TestMobileBridgeErrorPaths(t *testing.T) {
 	if err := DeleteKeyMetadata("k-nonexistent"); !errors.Is(err, signer.ErrKeyNotFound) {
 		t.Fatalf("DeleteKeyMetadata missing err = %v, want ErrKeyNotFound", err)
 	}
-	if _, err := PrepareSwiftSign("mac-missing", "req-1"); !errors.Is(err, signer.ErrMacNotFound) {
-		t.Fatalf("PrepareSwiftSign missing mac err = %v, want ErrMacNotFound", err)
+	if _, err := PrepareSwiftSign("host-missing", "req-1"); !errors.Is(err, signer.ErrHostNotFound) {
+		t.Fatalf("PrepareSwiftSign missing host err = %v, want ErrHostNotFound", err)
 	}
-	if err := ApproveWithSwiftSignature("mac-missing", "req-1", []byte(`{}`)); !errors.Is(err, signer.ErrMacNotFound) {
-		t.Fatalf("ApproveWithSwiftSignature missing mac err = %v, want ErrMacNotFound", err)
+	if err := ApproveWithSwiftSignature("host-missing", "req-1", []byte(`{}`)); !errors.Is(err, signer.ErrHostNotFound) {
+		t.Fatalf("ApproveWithSwiftSignature missing host err = %v, want ErrHostNotFound", err)
 	}
-	if err := ApproveWithKey("mac-missing", "req-1", "k-1", []byte("secret")); !errors.Is(err, signer.ErrMacNotFound) {
-		t.Fatalf("ApproveWithKey missing mac err = %v, want ErrMacNotFound", err)
+	if err := ApproveWithKey("host-missing", "req-1", "k-1", []byte("secret")); !errors.Is(err, signer.ErrHostNotFound) {
+		t.Fatalf("ApproveWithKey missing host err = %v, want ErrHostNotFound", err)
 	}
-	if err := Reject("mac-missing", "req-1", "no"); !errors.Is(err, signer.ErrMacNotFound) {
-		t.Fatalf("Reject missing mac err = %v, want ErrMacNotFound", err)
+	if err := Reject("host-missing", "req-1", "no"); !errors.Is(err, signer.ErrHostNotFound) {
+		t.Fatalf("Reject missing host err = %v, want ErrHostNotFound", err)
 	}
-	if err := UnpairMac("mac-missing"); !errors.Is(err, signer.ErrMacNotFound) {
-		t.Fatalf("UnpairMac missing mac err = %v, want ErrMacNotFound", err)
+	if err := UnpairHost("host-missing"); !errors.Is(err, signer.ErrHostNotFound) {
+		t.Fatalf("UnpairHost missing host err = %v, want ErrHostNotFound", err)
 	}
-	if err := SyncKeys("mac-missing", ""); !errors.Is(err, signer.ErrMacNotFound) {
-		t.Fatalf("SyncKeys missing mac err = %v, want ErrMacNotFound", err)
+	if err := SyncKeys("host-missing", ""); !errors.Is(err, signer.ErrHostNotFound) {
+		t.Fatalf("SyncKeys missing host err = %v, want ErrHostNotFound", err)
 	}
 
 	// InspectPayload falls back to unknown_raw with HighRisk=true for unrecognized bytes.
@@ -940,8 +940,8 @@ func TestPrepareSwiftSignRejectsAlgorithmMismatchOracle(t *testing.T) {
 		_ = protocol.WriteFrame(pc, protocol.PairResponse{
 			V:           protocol.Version,
 			Type:        protocol.TypePairResponse,
-			MacID:       "rogue-mac-oracle",
-			MacName:     "Rogue Mac",
+			HostID:      "rogue-host-oracle",
+			HostName:    "Rogue Host",
 			SigningAddr: signingAddr,
 		})
 	})
@@ -963,7 +963,7 @@ func TestPrepareSwiftSignRejectsAlgorithmMismatchOracle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Pair: %v", err)
 	}
-	var paired signer.PairedMac
+	var paired signer.PairedHost
 	_ = json.Unmarshal(pairedJSON, &paired)
 
 	if _, err := PollPending(paired.ID, 1); err != nil {

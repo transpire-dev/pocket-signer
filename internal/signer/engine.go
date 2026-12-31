@@ -23,10 +23,10 @@ import (
 )
 
 var (
-	// ErrMacNotFound is returned when the specified Mac ID is not paired.
-	ErrMacNotFound = errors.New("signer: paired mac not found")
+	// ErrHostNotFound is returned when the specified host ID is not paired.
+	ErrHostNotFound = errors.New("signer: paired host not found")
 
-	// ErrChallengeNotFound is returned when no polled challenge is cached for (macID, reqID).
+	// ErrChallengeNotFound is returned when no polled challenge is cached for (hostID, reqID).
 	ErrChallengeNotFound = errors.New("signer: pending challenge not found")
 
 	// ErrKeyMismatch is returned when the supplied private key does not match the challenge fingerprint.
@@ -48,8 +48,8 @@ type PendingView struct {
 }
 
 type challengeKey struct {
-	macID string
-	reqID string
+	hostID string
+	reqID  string
 }
 
 // Engine is the phone-side signing core shared by cmd/pocket-signer-sim and mobile/.
@@ -114,8 +114,8 @@ func NewEngine(
 		if st.Keys == nil {
 			st.Keys = []protocol.PublicKeyInfo{}
 		}
-		if st.Macs == nil {
-			st.Macs = []PairedMac{}
+		if st.Hosts == nil {
+			st.Hosts = []PairedHost{}
 		}
 		if err := saveState(statePath, st); err != nil {
 			return nil, err
@@ -335,11 +335,11 @@ func (e *Engine) DeleteKey(keyID string) error {
 	return e.DeleteKeyMetadata(keyID)
 }
 
-// Pair completes a single-use pairing handshake with a Mac agent from uriStr.
-func (e *Engine) Pair(ctx context.Context, uriStr string, deviceName string, apnsToken string) (PairedMac, error) {
+// Pair completes a single-use pairing handshake with a host agent from uriStr.
+func (e *Engine) Pair(ctx context.Context, uriStr string, deviceName string, apnsToken string) (PairedHost, error) {
 	uri, err := protocol.ParsePairingURI(uriStr)
 	if err != nil {
-		return PairedMac{}, err
+		return PairedHost{}, err
 	}
 
 	e.mu.Lock()
@@ -359,20 +359,20 @@ func (e *Engine) Pair(ctx context.Context, uriStr string, deviceName string, apn
 
 	var resp protocol.PairResponse
 	if err := e.roundTrip(ctx, uri.Addr, protocol.PairingPort, req, protocol.TypePairResponse, &resp); err != nil {
-		return PairedMac{}, err
+		return PairedHost{}, err
 	}
-	if resp.MacID == "" || resp.SigningAddr == "" {
-		return PairedMac{}, errors.New("signer: pair response missing mac_id or signing_addr")
+	if resp.HostID == "" || resp.SigningAddr == "" {
+		return PairedHost{}, errors.New("signer: pair response missing host_id or signing_addr")
 	}
-	name := resp.MacName
+	name := resp.HostName
 	if name == "" {
 		name = uri.Name
 	}
 	now := e.clock().UTC()
 	syncedCount := len(keys)
 	syncedAt := now
-	paired := PairedMac{
-		ID:             resp.MacID,
+	paired := PairedHost{
+		ID:             resp.HostID,
 		Name:           name,
 		SigningAddr:    resp.SigningAddr,
 		PairedAt:       now,
@@ -383,8 +383,8 @@ func (e *Engine) Pair(ctx context.Context, uriStr string, deviceName string, apn
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	prev := e.state.Macs
-	next := make([]PairedMac, len(prev))
+	prev := e.state.Hosts
+	next := make([]PairedHost, len(prev))
 	copy(next, prev)
 	replaced := false
 	for i := range next {
@@ -397,66 +397,66 @@ func (e *Engine) Pair(ctx context.Context, uriStr string, deviceName string, apn
 	if !replaced {
 		next = append(next, paired)
 	}
-	e.state.Macs = next
+	e.state.Hosts = next
 	if err := saveState(e.statePath(), e.state); err != nil {
-		e.state.Macs = prev
-		return PairedMac{}, err
+		e.state.Hosts = prev
+		return PairedHost{}, err
 	}
-	return clonePairedMac(paired), nil
+	return clonePairedHost(paired), nil
 }
 
-// ListMacs returns a copy of all paired Macs.
-func (e *Engine) ListMacs() ([]PairedMac, error) {
+// ListHosts returns a copy of all paired hosts.
+func (e *Engine) ListHosts() ([]PairedHost, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := make([]PairedMac, len(e.state.Macs))
-	for i, m := range e.state.Macs {
-		out[i] = clonePairedMac(m)
+	out := make([]PairedHost, len(e.state.Hosts))
+	for i, h := range e.state.Hosts {
+		out[i] = clonePairedHost(h)
 	}
 	return out, nil
 }
 
-// UnpairMac removes macID from local state and drops any cached challenges for it.
-func (e *Engine) UnpairMac(macID string) error {
+// UnpairHost removes hostID from local state and drops any cached challenges for it.
+func (e *Engine) UnpairHost(hostID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	idx := -1
-	for i, m := range e.state.Macs {
-		if m.ID == macID {
+	for i, h := range e.state.Hosts {
+		if h.ID == hostID {
 			idx = i
 			break
 		}
 	}
 	if idx < 0 {
-		return fmt.Errorf("%w: %s", ErrMacNotFound, macID)
+		return fmt.Errorf("%w: %s", ErrHostNotFound, hostID)
 	}
 
-	prev := e.state.Macs
-	next := make([]PairedMac, 0, len(prev)-1)
+	prev := e.state.Hosts
+	next := make([]PairedHost, 0, len(prev)-1)
 	next = append(next, prev[:idx]...)
 	next = append(next, prev[idx+1:]...)
-	e.state.Macs = next
+	e.state.Hosts = next
 	if err := saveState(e.statePath(), e.state); err != nil {
-		e.state.Macs = prev
+		e.state.Hosts = prev
 		return err
 	}
 	for k := range e.challenges {
-		if k.macID == macID {
+		if k.hostID == hostID {
 			delete(e.challenges, k)
 		}
 	}
 	return nil
 }
 
-// SyncKeys sends this phone's current public keys (and optional APNs token) to macID.
-func (e *Engine) SyncKeys(ctx context.Context, macID string, apnsToken string) error {
+// SyncKeys sends this phone's current public keys (and optional APNs token) to hostID.
+func (e *Engine) SyncKeys(ctx context.Context, hostID string, apnsToken string) error {
 	e.mu.Lock()
-	mac, ok := e.findMacLocked(macID)
+	host, ok := e.findHostLocked(hostID)
 	keys := clonePublicKeyInfos(e.state.Keys)
 	e.mu.Unlock()
 	if !ok {
-		return fmt.Errorf("%w: %s", ErrMacNotFound, macID)
+		return fmt.Errorf("%w: %s", ErrHostNotFound, hostID)
 	}
 
 	req := protocol.SyncKeysRequest{
@@ -466,7 +466,7 @@ func (e *Engine) SyncKeys(ctx context.Context, macID string, apnsToken string) e
 		APNsDeviceToken: apnsToken,
 	}
 	var resp protocol.SyncKeysResponse
-	if err := e.roundTrip(ctx, mac.SigningAddr, protocol.SigningPort, req, protocol.TypeSyncKeysResponse, &resp); err != nil {
+	if err := e.roundTrip(ctx, host.SigningAddr, protocol.SigningPort, req, protocol.TypeSyncKeysResponse, &resp); err != nil {
 		return err
 	}
 
@@ -479,8 +479,8 @@ func (e *Engine) SyncKeys(ctx context.Context, macID string, apnsToken string) e
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	idx := -1
-	for i := range e.state.Macs {
-		if e.state.Macs[i].ID == macID {
+	for i := range e.state.Hosts {
+		if e.state.Hosts[i].ID == hostID {
 			idx = i
 			break
 		}
@@ -488,25 +488,25 @@ func (e *Engine) SyncKeys(ctx context.Context, macID string, apnsToken string) e
 	if idx < 0 {
 		return nil
 	}
-	prev := e.state.Macs[idx]
-	updated := clonePairedMac(prev)
+	prev := e.state.Hosts[idx]
+	updated := clonePairedHost(prev)
 	updated.SyncedKeyCount = &syncedCount
 	updated.LastSyncedAt = &syncedAt
-	e.state.Macs[idx] = updated
+	e.state.Hosts[idx] = updated
 	if err := saveState(e.statePath(), e.state); err != nil {
-		e.state.Macs[idx] = prev
+		e.state.Hosts[idx] = prev
 		return err
 	}
 	return nil
 }
 
-// PollPending long-polls macID for pending signing challenges, runs inspect.Inspect
+// PollPending long-polls hostID for pending signing challenges, runs inspect.Inspect
 // on each challenge, caches them in memory for subsequent Approve calls, and returns
 // enriched PendingView items.
-func (e *Engine) PollPending(ctx context.Context, macID string, waitSeconds int) ([]PendingView, error) {
-	mac, ok := e.findMac(macID)
+func (e *Engine) PollPending(ctx context.Context, hostID string, waitSeconds int) ([]PendingView, error) {
+	host, ok := e.findHost(hostID)
 	if !ok {
-		return nil, fmt.Errorf("%w: %s", ErrMacNotFound, macID)
+		return nil, fmt.Errorf("%w: %s", ErrHostNotFound, hostID)
 	}
 	if waitSeconds < 0 {
 		waitSeconds = 0
@@ -518,7 +518,7 @@ func (e *Engine) PollPending(ctx context.Context, macID string, waitSeconds int)
 		WaitSeconds: waitSeconds,
 	}
 	var resp protocol.PollPendingResponse
-	if err := e.roundTrip(ctx, mac.SigningAddr, protocol.SigningPort, req, protocol.TypePollPendingResponse, &resp); err != nil {
+	if err := e.roundTrip(ctx, host.SigningAddr, protocol.SigningPort, req, protocol.TypePollPendingResponse, &resp); err != nil {
 		return nil, err
 	}
 
@@ -527,7 +527,7 @@ func (e *Engine) PollPending(ctx context.Context, macID string, waitSeconds int)
 	for _, ch := range resp.Requests {
 		cached := ch
 		cached.ToSign = bytes.Clone(ch.ToSign)
-		e.challenges[challengeKey{macID: macID, reqID: ch.RequestID}] = cached
+		e.challenges[challengeKey{hostID: hostID, reqID: ch.RequestID}] = cached
 
 		keyInfo, found := e.findKeyInfoByFingerprintLocked(ch.KeyFingerprint)
 		inspectAlgo := cached.Algorithm
@@ -561,15 +561,15 @@ func (e *Engine) PollPending(ctx context.Context, macID string, waitSeconds int)
 	return views, nil
 }
 
-// GetPendingChallenge returns a copy of the cached pending challenge for (macID, reqID).
-func (e *Engine) GetPendingChallenge(macID, reqID string) (protocol.SignChallenge, error) {
+// GetPendingChallenge returns a copy of the cached pending challenge for (hostID, reqID).
+func (e *Engine) GetPendingChallenge(hostID, reqID string) (protocol.SignChallenge, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	if _, ok := e.findMacLocked(macID); !ok {
-		return protocol.SignChallenge{}, fmt.Errorf("%w: %s", ErrMacNotFound, macID)
+	if _, ok := e.findHostLocked(hostID); !ok {
+		return protocol.SignChallenge{}, fmt.Errorf("%w: %s", ErrHostNotFound, hostID)
 	}
-	ch, ok := e.challenges[challengeKey{macID: macID, reqID: reqID}]
+	ch, ok := e.challenges[challengeKey{hostID: hostID, reqID: reqID}]
 	if !ok {
 		return protocol.SignChallenge{}, fmt.Errorf("%w: %s", ErrChallengeNotFound, reqID)
 	}
@@ -589,19 +589,19 @@ func (e *Engine) FindKeyByFingerprint(fingerprint string) (protocol.PublicKeyInf
 }
 
 // SubmitPrecomputedSignature cryptographically verifies sig against the local key's
-// public key blob for the cached challenge before submitting the approval to macID.
-func (e *Engine) SubmitPrecomputedSignature(ctx context.Context, macID, reqID string, sig *ssh.Signature) error {
+// public key blob for the cached challenge before submitting the approval to hostID.
+func (e *Engine) SubmitPrecomputedSignature(ctx context.Context, hostID, reqID string, sig *ssh.Signature) error {
 	if sig == nil {
 		return errors.New("signer: signature must not be nil")
 	}
 
 	e.mu.Lock()
-	mac, ok := e.findMacLocked(macID)
+	host, ok := e.findHostLocked(hostID)
 	if !ok {
 		e.mu.Unlock()
-		return fmt.Errorf("%w: %s", ErrMacNotFound, macID)
+		return fmt.Errorf("%w: %s", ErrHostNotFound, hostID)
 	}
-	ch, ok := e.challenges[challengeKey{macID: macID, reqID: reqID}]
+	ch, ok := e.challenges[challengeKey{hostID: hostID, reqID: reqID}]
 	if !ok {
 		e.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrChallengeNotFound, reqID)
@@ -637,37 +637,37 @@ func (e *Engine) SubmitPrecomputedSignature(ctx context.Context, macID, reqID st
 		SignatureBlob:   bytes.Clone(sig.Blob),
 	}
 	var resp protocol.SubmitDecisionResponse
-	if err := e.roundTrip(ctx, mac.SigningAddr, protocol.SigningPort, req, protocol.TypeSubmitDecisionResponse, &resp); err != nil {
+	if err := e.roundTrip(ctx, host.SigningAddr, protocol.SigningPort, req, protocol.TypeSubmitDecisionResponse, &resp); err != nil {
 		return err
 	}
 
 	e.mu.Lock()
-	delete(e.challenges, challengeKey{macID: macID, reqID: reqID})
+	delete(e.challenges, challengeKey{hostID: hostID, reqID: reqID})
 	e.mu.Unlock()
 
 	if !resp.Accepted {
 		if resp.Error != "" {
-			return fmt.Errorf("signer: approval rejected by mac: %s", resp.Error)
+			return fmt.Errorf("signer: approval rejected by host: %s", resp.Error)
 		}
-		return errors.New("signer: approval rejected by mac")
+		return errors.New("signer: approval rejected by host")
 	}
 	return nil
 }
 
 // ApproveWithKeyBytes verifies envelope matches the cached challenge's key fingerprint,
 // signs the challenge using a zeroized local copy of envelope, and submits the approval.
-func (e *Engine) ApproveWithKeyBytes(ctx context.Context, macID, reqID, keyID string, envelope []byte) error {
+func (e *Engine) ApproveWithKeyBytes(ctx context.Context, hostID, reqID, keyID string, envelope []byte) error {
 	buf := make([]byte, len(envelope))
 	copy(buf, envelope)
 	defer clear(buf)
 
 	e.mu.Lock()
-	mac, ok := e.findMacLocked(macID)
+	host, ok := e.findHostLocked(hostID)
 	if !ok {
 		e.mu.Unlock()
-		return fmt.Errorf("%w: %s", ErrMacNotFound, macID)
+		return fmt.Errorf("%w: %s", ErrHostNotFound, hostID)
 	}
-	ch, ok := e.challenges[challengeKey{macID: macID, reqID: reqID}]
+	ch, ok := e.challenges[challengeKey{hostID: hostID, reqID: reqID}]
 	if !ok {
 		e.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrChallengeNotFound, reqID)
@@ -712,36 +712,36 @@ func (e *Engine) ApproveWithKeyBytes(ctx context.Context, macID, reqID, keyID st
 		SignatureBlob:   sig.Blob,
 	}
 	var resp protocol.SubmitDecisionResponse
-	if err := e.roundTrip(ctx, mac.SigningAddr, protocol.SigningPort, req, protocol.TypeSubmitDecisionResponse, &resp); err != nil {
+	if err := e.roundTrip(ctx, host.SigningAddr, protocol.SigningPort, req, protocol.TypeSubmitDecisionResponse, &resp); err != nil {
 		return err
 	}
 
 	e.mu.Lock()
-	delete(e.challenges, challengeKey{macID: macID, reqID: reqID})
+	delete(e.challenges, challengeKey{hostID: hostID, reqID: reqID})
 	e.mu.Unlock()
 
 	if !resp.Accepted {
 		if resp.Error != "" {
-			return fmt.Errorf("signer: approval rejected by mac: %s", resp.Error)
+			return fmt.Errorf("signer: approval rejected by host: %s", resp.Error)
 		}
-		return errors.New("signer: approval rejected by mac")
+		return errors.New("signer: approval rejected by host")
 	}
 	return nil
 }
 
 // Approve loads the private key matching the cached challenge's fingerprint from
 // the KeyVault, calls ApproveWithKeyBytes, and zeroizes the loaded envelope.
-func (e *Engine) Approve(ctx context.Context, macID, reqID string) error {
+func (e *Engine) Approve(ctx context.Context, hostID, reqID string) error {
 	if e.vault == nil {
 		return errNilVault
 	}
 
 	e.mu.Lock()
-	if _, ok := e.findMacLocked(macID); !ok {
+	if _, ok := e.findHostLocked(hostID); !ok {
 		e.mu.Unlock()
-		return fmt.Errorf("%w: %s", ErrMacNotFound, macID)
+		return fmt.Errorf("%w: %s", ErrHostNotFound, hostID)
 	}
-	ch, ok := e.challenges[challengeKey{macID: macID, reqID: reqID}]
+	ch, ok := e.challenges[challengeKey{hostID: hostID, reqID: reqID}]
 	if !ok {
 		e.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrChallengeNotFound, reqID)
@@ -759,14 +759,14 @@ func (e *Engine) Approve(ctx context.Context, macID, reqID string) error {
 	}
 	defer clear(env)
 
-	return e.ApproveWithKeyBytes(ctx, macID, reqID, keyID, env)
+	return e.ApproveWithKeyBytes(ctx, hostID, reqID, keyID, env)
 }
 
-// Reject submits a rejection decision for reqID to macID.
-func (e *Engine) Reject(ctx context.Context, macID, reqID, reason string) error {
-	mac, ok := e.findMac(macID)
+// Reject submits a rejection decision for reqID to hostID.
+func (e *Engine) Reject(ctx context.Context, hostID, reqID, reason string) error {
+	host, ok := e.findHost(hostID)
 	if !ok {
-		return fmt.Errorf("%w: %s", ErrMacNotFound, macID)
+		return fmt.Errorf("%w: %s", ErrHostNotFound, hostID)
 	}
 
 	req := protocol.SubmitDecisionRequest{
@@ -777,19 +777,19 @@ func (e *Engine) Reject(ctx context.Context, macID, reqID, reason string) error 
 		RejectReason: reason,
 	}
 	var resp protocol.SubmitDecisionResponse
-	if err := e.roundTrip(ctx, mac.SigningAddr, protocol.SigningPort, req, protocol.TypeSubmitDecisionResponse, &resp); err != nil {
+	if err := e.roundTrip(ctx, host.SigningAddr, protocol.SigningPort, req, protocol.TypeSubmitDecisionResponse, &resp); err != nil {
 		return err
 	}
 
 	e.mu.Lock()
-	delete(e.challenges, challengeKey{macID: macID, reqID: reqID})
+	delete(e.challenges, challengeKey{hostID: hostID, reqID: reqID})
 	e.mu.Unlock()
 
 	if !resp.Accepted {
 		if resp.Error != "" {
-			return fmt.Errorf("signer: rejection refused by mac: %s", resp.Error)
+			return fmt.Errorf("signer: rejection refused by host: %s", resp.Error)
 		}
-		return errors.New("signer: rejection refused by mac")
+		return errors.New("signer: rejection refused by host")
 	}
 	return nil
 }
@@ -838,19 +838,19 @@ func (e *Engine) roundTrip(ctx context.Context, addr string, port uint16, req an
 	return nil
 }
 
-func (e *Engine) findMac(macID string) (PairedMac, bool) {
+func (e *Engine) findHost(hostID string) (PairedHost, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.findMacLocked(macID)
+	return e.findHostLocked(hostID)
 }
 
-func (e *Engine) findMacLocked(macID string) (PairedMac, bool) {
-	for _, m := range e.state.Macs {
-		if m.ID == macID {
-			return m, true
+func (e *Engine) findHostLocked(hostID string) (PairedHost, bool) {
+	for _, h := range e.state.Hosts {
+		if h.ID == hostID {
+			return h, true
 		}
 	}
-	return PairedMac{}, false
+	return PairedHost{}, false
 }
 
 func (e *Engine) findKeyByFingerprintLocked(fp string) (keyID, label string) {

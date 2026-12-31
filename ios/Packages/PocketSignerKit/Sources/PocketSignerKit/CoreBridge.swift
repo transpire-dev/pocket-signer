@@ -28,15 +28,15 @@ public protocol PocketSignerCoreProtocol: Sendable {
     func renameKey(keyID: String, newLabel: String) async throws -> PublicKeyInfo
     func listKeys() async throws -> [PublicKeyInfo]
 
-    func pair(uri: String, deviceName: String, apnsToken: String?) async throws -> PairedMac
-    func listMacs() async throws -> [PairedMac]
-    func unpairMac(macID: String) async throws
-    func syncKeys(macID: String, apnsToken: String?) async throws
+    func pair(uri: String, deviceName: String, apnsToken: String?) async throws -> PairedHost
+    func listHosts() async throws -> [PairedHost]
+    func unpairHost(hostID: String) async throws
+    func syncKeys(hostID: String, apnsToken: String?) async throws
 
-    func pollPending(macID: String, waitSeconds: Int) async throws -> [PendingView]
-    func prepareSwiftSign(macID: String, reqID: String) async throws -> SwiftSignPrep
-    func approveWithSwiftSignature(macID: String, reqID: String, submission: SwiftSignatureSubmission) async throws
-    func approveWithKey(macID: String, reqID: String, keyID: String, privateEnvelope: Data) async throws
-    func reject(macID: String, reqID: String, reason: String) async throws
+    func pollPending(hostID: String, waitSeconds: Int) async throws -> [PendingView]
+    func prepareSwiftSign(hostID: String, reqID: String) async throws -> SwiftSignPrep
+    func approveWithSwiftSignature(hostID: String, reqID: String, submission: SwiftSignatureSubmission) async throws
+    func approveWithKey(hostID: String, reqID: String, keyID: String, privateEnvelope: Data) async throws
+    func reject(hostID: String, reqID: String, reason: String) async throws
     func inspectPayload(toSign: Data, algorithm: String, fingerprint: String) async throws -> PayloadSummary
 }

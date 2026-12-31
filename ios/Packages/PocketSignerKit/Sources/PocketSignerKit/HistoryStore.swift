@@ -38,7 +38,7 @@ public struct ApprovalHistoryEntry: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let timestamp: Date
     public let decision: ApprovalDecision
-    public let macName: String
+    public let hostName: String
     public let keyLabel: String
     public let keyFingerprint: String
     public let kind: String
@@ -52,7 +52,7 @@ public struct ApprovalHistoryEntry: Codable, Sendable, Equatable, Identifiable {
         id: String,
         timestamp: Date,
         decision: ApprovalDecision,
-        macName: String,
+        hostName: String,
         keyLabel: String,
         keyFingerprint: String,
         kind: String,
@@ -65,7 +65,7 @@ public struct ApprovalHistoryEntry: Codable, Sendable, Equatable, Identifiable {
         self.id = id
         self.timestamp = timestamp
         self.decision = decision
-        self.macName = macName
+        self.hostName = hostName
         self.keyLabel = keyLabel
         self.keyFingerprint = keyFingerprint
         self.kind = kind
@@ -80,7 +80,7 @@ public struct ApprovalHistoryEntry: Codable, Sendable, Equatable, Identifiable {
         case id
         case timestamp
         case decision
-        case macName = "mac_name"
+        case hostName = "host_name"
         case keyLabel = "key_label"
         case keyFingerprint = "key_fingerprint"
         case kind
@@ -98,7 +98,7 @@ public struct ApprovalHistoryEntry: Codable, Sendable, Equatable, Identifiable {
     public static func from(
         pending: PendingView,
         decision: ApprovalDecision,
-        macName: String,
+        hostName: String,
         keyLabel: String,
         timestamp: Date
     ) -> ApprovalHistoryEntry {
@@ -107,7 +107,7 @@ public struct ApprovalHistoryEntry: Codable, Sendable, Equatable, Identifiable {
             id: entryID,
             timestamp: timestamp,
             decision: decision,
-            macName: macName,
+            hostName: hostName,
             keyLabel: keyLabel,
             keyFingerprint: pending.challenge.keyFingerprint,
             kind: pending.summary.kind,

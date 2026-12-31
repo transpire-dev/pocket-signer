@@ -7,7 +7,7 @@ struct ApproveView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if appState.macs.isEmpty {
+                if appState.hosts.isEmpty {
                     if appState.history.isEmpty {
                         ContentUnavailableView(
                             "No Paired Macs",
@@ -31,12 +31,12 @@ struct ApproveView: View {
                 } else {
                     ScrollView {
                         VStack(spacing: 16) {
-                            macPickerBar
+                            hostPickerBar
                             if appState.pendingRequests.isEmpty {
                                 ContentUnavailableView(
                                     "No Pending Requests",
                                     systemImage: "checkmark.shield",
-                                    description: Text("Pull down or tap Poll to check \(appState.selectedMac?.name ?? "your Mac") for pending signing challenges.")
+                                    description: Text("Pull down or tap Poll to check \(appState.selectedHost?.name ?? "your Mac") for pending signing challenges.")
                                 )
                                 Button {
                                     Task { await appState.refreshPending(waitSeconds: 15) }
@@ -86,7 +86,7 @@ struct ApproveView: View {
                             Image(systemName: "arrow.clockwise")
                         }
                     }
-                    .disabled(appState.isBusy || appState.selectedMac == nil)
+                    .disabled(appState.isBusy || appState.selectedHost == nil)
                 }
             }
         }
@@ -104,29 +104,29 @@ struct ApproveView: View {
     }
 
     @ViewBuilder
-    private var macPickerBar: some View {
-        if appState.macs.count > 1 {
+    private var hostPickerBar: some View {
+        if appState.hosts.count > 1 {
             HStack {
                 Text("Mac:")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Picker("Mac", selection: Binding(
-                    get: { appState.selectedMacID },
+                    get: { appState.selectedHostID },
                     set: { newID in
-                        guard let newID, newID != appState.selectedMacID else { return }
-                        Task { await appState.selectMac(newID) }
+                        guard let newID, newID != appState.selectedHostID else { return }
+                        Task { await appState.selectHost(newID) }
                     }
                 )) {
-                    ForEach(appState.macs) { mac in
-                        Text(mac.name).tag(Optional(mac.id))
+                    ForEach(appState.hosts) { host in
+                        Text(host.name).tag(Optional(host.id))
                     }
                 }
                 .pickerStyle(.menu)
                 Spacer()
             }
-        } else if let mac = appState.selectedMac {
+        } else if let host = appState.selectedHost {
             HStack {
-                Label(mac.name, systemImage: "desktopcomputer")
+                Label(host.name, systemImage: "desktopcomputer")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -216,7 +216,7 @@ private struct HistoryRowCard: View {
             }
 
             HStack(spacing: 10) {
-                Label(entry.macName, systemImage: "desktopcomputer")
+                Label(entry.hostName, systemImage: "desktopcomputer")
                     .lineLimit(1)
                 Label(entry.keyLabel, systemImage: "key")
                     .lineLimit(1)

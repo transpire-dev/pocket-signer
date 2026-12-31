@@ -132,42 +132,42 @@ func ps_pair(uri *C.char, deviceName *C.char, apnsToken *C.char, errOut **C.char
 	return returnJSON(data, err, errOut)
 }
 
-//export ps_list_macs
-func ps_list_macs(errOut **C.char) *C.char {
-	data, err := mobile.ListMacs()
+//export ps_list_hosts
+func ps_list_hosts(errOut **C.char) *C.char {
+	data, err := mobile.ListHosts()
 	return returnJSON(data, err, errOut)
 }
 
-//export ps_unpair_mac
-func ps_unpair_mac(macID *C.char, errOut **C.char) C.int {
-	return returnStatus(mobile.UnpairMac(cToGoString(macID)), errOut)
+//export ps_unpair_host
+func ps_unpair_host(hostID *C.char, errOut **C.char) C.int {
+	return returnStatus(mobile.UnpairHost(cToGoString(hostID)), errOut)
 }
 
 //export ps_sync_keys
-func ps_sync_keys(macID *C.char, apnsToken *C.char, errOut **C.char) C.int {
-	return returnStatus(mobile.SyncKeys(cToGoString(macID), cToGoString(apnsToken)), errOut)
+func ps_sync_keys(hostID *C.char, apnsToken *C.char, errOut **C.char) C.int {
+	return returnStatus(mobile.SyncKeys(cToGoString(hostID), cToGoString(apnsToken)), errOut)
 }
 
 //export ps_poll_pending
-func ps_poll_pending(macID *C.char, waitSeconds C.int, errOut **C.char) *C.char {
-	data, err := mobile.PollPending(cToGoString(macID), int(waitSeconds))
+func ps_poll_pending(hostID *C.char, waitSeconds C.int, errOut **C.char) *C.char {
+	data, err := mobile.PollPending(cToGoString(hostID), int(waitSeconds))
 	return returnJSON(data, err, errOut)
 }
 
 //export ps_prepare_swift_sign
-func ps_prepare_swift_sign(macID *C.char, reqID *C.char, errOut **C.char) *C.char {
-	data, err := mobile.PrepareSwiftSign(cToGoString(macID), cToGoString(reqID))
+func ps_prepare_swift_sign(hostID *C.char, reqID *C.char, errOut **C.char) *C.char {
+	data, err := mobile.PrepareSwiftSign(cToGoString(hostID), cToGoString(reqID))
 	return returnJSON(data, err, errOut)
 }
 
 //export ps_approve_with_swift_signature
-func ps_approve_with_swift_signature(macID *C.char, reqID *C.char, sigJSON *C.char, errOut **C.char) C.int {
-	return returnStatus(mobile.ApproveWithSwiftSignature(cToGoString(macID), cToGoString(reqID), []byte(cToGoString(sigJSON))), errOut)
+func ps_approve_with_swift_signature(hostID *C.char, reqID *C.char, sigJSON *C.char, errOut **C.char) C.int {
+	return returnStatus(mobile.ApproveWithSwiftSignature(cToGoString(hostID), cToGoString(reqID), []byte(cToGoString(sigJSON))), errOut)
 }
 
 //export ps_approve_with_key
 func ps_approve_with_key(
-	macID *C.char,
+	hostID *C.char,
 	reqID *C.char,
 	keyID *C.char,
 	privateEnvelope *C.uint8_t,
@@ -179,12 +179,12 @@ func ps_approve_with_key(
 		return returnStatus(err, errOut)
 	}
 	defer clear(env)
-	return returnStatus(mobile.ApproveWithKey(cToGoString(macID), cToGoString(reqID), cToGoString(keyID), env), errOut)
+	return returnStatus(mobile.ApproveWithKey(cToGoString(hostID), cToGoString(reqID), cToGoString(keyID), env), errOut)
 }
 
 //export ps_reject
-func ps_reject(macID *C.char, reqID *C.char, reason *C.char, errOut **C.char) C.int {
-	return returnStatus(mobile.Reject(cToGoString(macID), cToGoString(reqID), cToGoString(reason)), errOut)
+func ps_reject(hostID *C.char, reqID *C.char, reason *C.char, errOut **C.char) C.int {
+	return returnStatus(mobile.Reject(cToGoString(hostID), cToGoString(reqID), cToGoString(reason)), errOut)
 }
 
 //export ps_inspect_payload

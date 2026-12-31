@@ -469,8 +469,8 @@ final class PocketSignerKitTests: XCTestCase {
         let uri = "pocketsigner://pair?v=1&addr=nodekey:mac1&token=\(validToken)&name=Studio"
         await state.pair(uriString: uri, deviceName: "Gavin iPhone")
         XCTAssertNil(state.lastError)
-        XCTAssertEqual(state.macs.count, 1)
-        XCTAssertEqual(state.selectedMacID, state.macs.first?.id)
+        XCTAssertEqual(state.hosts.count, 1)
+        XCTAssertEqual(state.selectedHostID, state.hosts.first?.id)
 
         // 4. Enqueue two pending challenges (one P-384 Swift-native, one high-risk mldsa44-ed25519 revocation)
         let p384Pending = makePending(
@@ -537,8 +537,8 @@ final class PocketSignerKitTests: XCTestCase {
         XCTAssertNil(state.lastError)
         XCTAssertEqual(state.keys.map(\.id), [compatKey.id])
         XCTAssertNil(state.keyBackends[p384Key.id])
-        let syncedAfterDelete = await bridge.syncedMacIDs
-        XCTAssertEqual(syncedAfterDelete, [state.macs[0].id], "deleteKey must sync paired Macs")
+        let syncedAfterDelete = await bridge.syncedHostIDs
+        XCTAssertEqual(syncedAfterDelete, [state.hosts[0].id], "deleteKey must sync paired hosts")
     }
 
     @MainActor
@@ -590,7 +590,7 @@ final class PocketSignerKitTests: XCTestCase {
             keyLabel: localP384.label,
             keyID: localP384.id
         )
-        await bridge.setPending([spoofedPending], for: state.macs[0].id)
+        await bridge.setPending([spoofedPending], for: state.hosts[0].id)
         await state.refreshPending(waitSeconds: 0)
 
         await vault.resetCounters()
@@ -633,52 +633,52 @@ final class PocketSignerKitTests: XCTestCase {
             uriString: "pocketsigner://pair?v=1&addr=nodekey:mac2&token=\(validToken)&name=Mini",
             deviceName: "iPhone"
         )
-        XCTAssertEqual(state.macs.count, 2)
-        let mac1 = state.macs[0]
-        let mac2 = state.macs[1]
+        XCTAssertEqual(state.hosts.count, 2)
+        let mac1 = state.hosts[0]
+        let mac2 = state.hosts[1]
 
         let req1 = makePending(reqID: "req-mac1", key: p384Key, kind: "ssh_userauth", title: "Studio login", highRisk: false)
         let req2 = makePending(reqID: "req-mac2", key: p384Key, kind: "ssh_userauth", title: "Mini login", highRisk: false)
         await bridge.setPending([req1], for: mac1.id)
         await bridge.setPending([req2], for: mac2.id)
 
-        // Select mac1 via selectMac -> loads only mac1's pending request.
-        await state.selectMac(mac1.id)
-        XCTAssertEqual(state.selectedMacID, mac1.id)
+        // Select mac1 via selectHost -> loads only mac1's pending request.
+        await state.selectHost(mac1.id)
+        XCTAssertEqual(state.selectedHostID, mac1.id)
         XCTAssertEqual(state.pendingRequests.map(\.id), ["req-mac1"])
 
         // Switch to mac2 when mac2 has no pending requests -> stale mac1 items are cleared.
         await bridge.setPending([], for: mac2.id)
-        await state.selectMac(mac2.id)
-        XCTAssertEqual(state.selectedMacID, mac2.id)
-        XCTAssertTrue(state.pendingRequests.isEmpty, "Switching Macs must clear stale pending requests from previous Mac")
+        await state.selectHost(mac2.id)
+        XCTAssertEqual(state.selectedHostID, mac2.id)
+        XCTAssertTrue(state.pendingRequests.isEmpty, "Switching hosts must clear stale pending requests from previous host")
 
         // Restore req2 on mac2, keep mac1 selected, then open deep link for req-mac2.
         await bridge.setPending([req2], for: mac2.id)
-        await state.selectMac(mac1.id)
-        XCTAssertEqual(state.selectedMacID, mac1.id)
+        await state.selectHost(mac1.id)
+        XCTAssertEqual(state.selectedHostID, mac1.id)
         XCTAssertEqual(state.pendingRequests.map(\.id), ["req-mac1"])
 
         let deepLinkURL = try XCTUnwrap(URL(string: "pocketsigner://approve?req=req-mac2"))
         await state.handleDeepLink(url: deepLinkURL)
         XCTAssertEqual(state.selectedTab, .approve)
-        XCTAssertEqual(state.selectedMacID, mac2.id, "Deep link must switch to the Mac owning the requested challenge")
+        XCTAssertEqual(state.selectedHostID, mac2.id, "Deep link must switch to the host owning the requested challenge")
         XCTAssertEqual(state.highlightedRequestID, "req-mac2")
         XCTAssertEqual(state.pendingRequests.map(\.id), ["req-mac2"])
 
-        // Even if selectedMacID changes before approve runs, approving req2 must target mac2 (its originating Mac).
-        state.selectedMacID = mac1.id
+        // Even if selectedHostID changes before approve runs, approving req2 must target mac2 (its originating host).
+        state.selectedHostID = mac1.id
         await state.approve(pending: req2)
         XCTAssertNil(state.lastError)
-        let approvedMac = await bridge.approvedMacByRequestID["req-mac2"]
-        XCTAssertEqual(approvedMac, mac2.id, "approve(pending:) must target the Mac that issued the challenge")
+        let approvedHost = await bridge.approvedHostByRequestID["req-mac2"]
+        XCTAssertEqual(approvedHost, mac2.id, "approve(pending:) must target the host that issued the challenge")
 
-        // Deleting a key must sync BOTH paired Macs.
+        // Deleting a key must sync BOTH paired hosts.
         await bridge.resetSyncLog()
         await state.deleteKey(p384Key)
         XCTAssertNil(state.lastError)
-        let syncedMacs = await bridge.syncedMacIDs
-        XCTAssertEqual(Set(syncedMacs), Set([mac1.id, mac2.id]), "deleteKey must sync all paired Macs")
+        let syncedHosts = await bridge.syncedHostIDs
+        XCTAssertEqual(Set(syncedHosts), Set([mac1.id, mac2.id]), "deleteKey must sync all paired hosts")
     }
 
     func testPublicKeyAuthorizedKeyLineAndModelRoundTrips() throws {
@@ -724,7 +724,7 @@ final class PocketSignerKitTests: XCTestCase {
                 id: "req-\(i)",
                 timestamp: ts,
                 decision: i % 2 == 0 ? .approved : .rejected,
-                macName: "Studio",
+                hostName: "Studio",
                 keyLabel: "Work P-384",
                 keyFingerprint: "SHA256:fp1",
                 kind: "ssh_userauth",
@@ -769,7 +769,7 @@ final class PocketSignerKitTests: XCTestCase {
             id: "req-old",
             timestamp: t0,
             decision: .approved,
-            macName: "Gavin MacBook",
+            hostName: "Gavin MacBook",
             keyLabel: "Primary P-384",
             keyFingerprint: "SHA256:fp-primary",
             kind: "ssh_userauth",
@@ -783,7 +783,7 @@ final class PocketSignerKitTests: XCTestCase {
             id: "req-new",
             timestamp: t0.addingTimeInterval(3600),
             decision: .rejected,
-            macName: "Gavin MacBook",
+            hostName: "Gavin MacBook",
             keyLabel: "Primary P-384",
             keyFingerprint: "SHA256:fp-primary",
             kind: "unknown_raw",
@@ -861,7 +861,7 @@ final class PocketSignerKitTests: XCTestCase {
             id: "req-recovered",
             timestamp: t0,
             decision: .approved,
-            macName: "Studio",
+            hostName: "Studio",
             keyLabel: "Work P-384",
             keyFingerprint: "SHA256:fp-rec",
             kind: "ssh_userauth",
@@ -1051,7 +1051,7 @@ final class PocketSignerKitTests: XCTestCase {
         XCTAssertEqual(state.history.count, 1)
         XCTAssertEqual(state.history[0].id, "req-cert-1")
         XCTAssertEqual(state.history[0].decision, .approved)
-        XCTAssertEqual(state.history[0].macName, "Studio")
+        XCTAssertEqual(state.history[0].hostName, "Studio")
         XCTAssertEqual(state.history[0].keyLabel, "Daily CA")
         XCTAssertNotNil(state.history[0].certValidBefore)
 
@@ -1146,61 +1146,61 @@ final class PocketSignerKitTests: XCTestCase {
             uriString: "pocketsigner://pair?v=1&addr=nodekey:mac2&token=\(validToken)&name=Mini",
             deviceName: "iPhone"
         )
-        let mac1 = state.macs[0]
-        let mac2 = state.macs[1]
+        let mac1 = state.hosts[0]
+        let mac2 = state.hosts[1]
 
-        // Reject empty and CR/LF labels without hitting bridge or syncing Macs.
+        // Reject empty and CR/LF labels without hitting bridge or syncing hosts.
         await bridge.resetSyncLog()
         for bad in ["", "   ", "bad\nline", "bad\rline", "bad\r\nline"] {
             await state.renameKey(key, to: bad)
             XCTAssertNotNil(state.lastError, "Expected error for invalid label \(bad.debugDescription)")
             XCTAssertEqual(state.keys.first?.label, "Old Key Name")
         }
-        let syncedAfterBad = await bridge.syncedMacIDs
+        let syncedAfterBad = await bridge.syncedHostIDs
         XCTAssertTrue(syncedAfterBad.isEmpty)
 
-        // Valid rename trims whitespace, updates keys, and syncs all paired Macs.
+        // Valid rename trims whitespace, updates keys, and syncs all paired hosts.
         await state.renameKey(key, to: "  Production Work Key  ")
         XCTAssertNil(state.lastError)
         XCTAssertEqual(state.keys.first?.label, "Production Work Key")
         XCTAssertEqual(state.keys.first?.id, key.id)
         XCTAssertEqual(state.keys.first?.fingerprint, key.fingerprint)
 
-        let syncedAfterRename = await bridge.syncedMacIDs
-        XCTAssertEqual(Set(syncedAfterRename), Set([mac1.id, mac2.id]), "renameKey must sync all paired Macs")
+        let syncedAfterRename = await bridge.syncedHostIDs
+        XCTAssertEqual(Set(syncedAfterRename), Set([mac1.id, mac2.id]), "renameKey must sync all paired hosts")
     }
 
-    func testPairedMacDecodesSyncedKeyCountAndLegacyJSONWithoutSyncMetadata() throws {
+    func testPairedHostDecodesSyncedKeyCountAndLegacyJSONWithoutSyncMetadata() throws {
         let decoder = PocketSignerJSON.makeDecoder()
         let withSyncJSON = """
         {
-          "id": "mac-1",
-          "name": "Gavin MBP",
+          "id": "host-1",
+          "name": "Gavin Workstation",
           "signing_addr": "tcpGFw...",
           "paired_at": "2026-12-31T18:35:15.123456Z",
           "synced_key_count": 3,
           "last_synced_at": "2026-12-31T18:36:22.987654Z"
         }
         """
-        let mac = try decoder.decode(PairedMac.self, from: Data(withSyncJSON.utf8))
-        XCTAssertEqual(mac.syncedKeyCount, 3)
-        XCTAssertNotNil(mac.lastSyncedAt)
+        let host = try decoder.decode(PairedHost.self, from: Data(withSyncJSON.utf8))
+        XCTAssertEqual(host.syncedKeyCount, 3)
+        XCTAssertNotNil(host.lastSyncedAt)
 
         let legacyJSON = """
         {
-          "id": "mac-legacy",
-          "name": "Older Mac",
+          "id": "host-legacy",
+          "name": "Older Host",
           "signing_addr": "tcpGFw...",
           "paired_at": "2026-12-31T17:00:00Z"
         }
         """
-        let legacy = try decoder.decode(PairedMac.self, from: Data(legacyJSON.utf8))
+        let legacy = try decoder.decode(PairedHost.self, from: Data(legacyJSON.utf8))
         XCTAssertNil(legacy.syncedKeyCount)
         XCTAssertNil(legacy.lastSyncedAt)
     }
 
     @MainActor
-    func testAppStateRefreshesMacSyncedKeyCountOnPairSyncGenerateAndDelete() async throws {
+    func testAppStateRefreshesHostSyncedKeyCountOnPairSyncGenerateAndDelete() async throws {
         let bridge = InMemoryCoreBridge()
         let vault = InMemoryKeyVault()
         let backendStore = InMemoryKeyBackendStore()
@@ -1214,26 +1214,26 @@ final class PocketSignerKitTests: XCTestCase {
 
         await state.generateKey(algorithm: .p384, label: "Key One")
         await state.pair(
-            uriString: "pocketsigner://pair?v=1&addr=nodekey:mac1&token=\(validToken)&name=GavinMBP",
+            uriString: "pocketsigner://pair?v=1&addr=nodekey:host1&token=\(validToken)&name=GavinMBP",
             deviceName: "iPhone"
         )
-        XCTAssertEqual(state.macs.first?.syncedKeyCount, 1)
-        XCTAssertNotNil(state.macs.first?.lastSyncedAt)
+        XCTAssertEqual(state.hosts.first?.syncedKeyCount, 1)
+        XCTAssertNotNil(state.hosts.first?.lastSyncedAt)
 
-        // Generating a second key auto-syncs and updates macs.syncedKeyCount to 2.
+        // Generating a second key auto-syncs and updates hosts.syncedKeyCount to 2.
         await state.generateKey(algorithm: .mldsa87P384, label: "Key Two")
-        XCTAssertEqual(state.macs.first?.syncedKeyCount, 2)
+        XCTAssertEqual(state.hosts.first?.syncedKeyCount, 2)
 
-        // Deleting a key auto-syncs and updates macs.syncedKeyCount back to 1.
+        // Deleting a key auto-syncs and updates hosts.syncedKeyCount back to 1.
         let secondKey = try XCTUnwrap(state.keys.last)
         await state.deleteKey(secondKey)
-        XCTAssertEqual(state.macs.first?.syncedKeyCount, 1)
+        XCTAssertEqual(state.hosts.first?.syncedKeyCount, 1)
 
-        // Explicit syncKeys refreshes macs from core.
-        let macID = try XCTUnwrap(state.macs.first?.id)
-        await state.syncKeys(macID: macID)
-        XCTAssertEqual(state.macs.first?.syncedKeyCount, 1)
-        XCTAssertNotNil(state.macs.first?.lastSyncedAt)
+        // Explicit syncKeys refreshes hosts from core.
+        let hostID = try XCTUnwrap(state.hosts.first?.id)
+        await state.syncKeys(hostID: hostID)
+        XCTAssertEqual(state.hosts.first?.syncedKeyCount, 1)
+        XCTAssertNotNil(state.hosts.first?.lastSyncedAt)
     }
 
     private func makePending(
@@ -1367,30 +1367,30 @@ actor SpyKeyVault: KeyVaultProtocol {
 
 actor InMemoryCoreBridge: PocketSignerCoreProtocol {
     private var keys: [PublicKeyInfo] = []
-    private var macs: [PairedMac] = []
-    private var pendingByMac: [String: [PendingView]] = [:]
+    private var hosts: [PairedHost] = []
+    private var pendingByHost: [String: [PendingView]] = [:]
     private var defaultPending: [PendingView] = []
     private(set) var submittedSwiftSignatures: [String: SwiftSignatureSubmission] = [:]
     private(set) var approvedWithKeyRequests: [String] = []
-    private(set) var approvedMacByRequestID: [String: String] = [:]
+    private(set) var approvedHostByRequestID: [String: String] = [:]
     private(set) var rejectedRequests: [String: String] = [:]
-    private(set) var syncedMacIDs: [String] = []
+    private(set) var syncedHostIDs: [String] = []
     private(set) var prepareSwiftSignCalls: Int = 0
     private(set) var lastPrivateEnvelopeWasZeroedByCaller: Bool = false
 
     func setPending(_ items: [PendingView]) {
         defaultPending = items
-        if let firstMac = macs.first {
-            pendingByMac[firstMac.id] = items
+        if let firstHost = hosts.first {
+            pendingByHost[firstHost.id] = items
         }
     }
 
-    func setPending(_ items: [PendingView], for macID: String) {
-        pendingByMac[macID] = items
+    func setPending(_ items: [PendingView], for hostID: String) {
+        pendingByHost[hostID] = items
     }
 
     func resetSyncLog() {
-        syncedMacIDs = []
+        syncedHostIDs = []
     }
 
     func initialize(stateDir: String, derpMapURL: String?) async throws {}
@@ -1457,35 +1457,35 @@ actor InMemoryCoreBridge: PocketSignerCoreProtocol {
         keys
     }
 
-    func pair(uri: String, deviceName: String, apnsToken: String?) async throws -> PairedMac {
+    func pair(uri: String, deviceName: String, apnsToken: String?) async throws -> PairedHost {
         let parsed = try PairingURI.parse(uri)
         let now = Date()
-        let mac = PairedMac(
-            id: "mac-\(macs.count + 1)",
-            name: parsed.name.isEmpty ? "Mac" : parsed.name,
+        let host = PairedHost(
+            id: "host-\(hosts.count + 1)",
+            name: parsed.name.isEmpty ? "Host" : parsed.name,
             signingAddr: parsed.addr,
             pairedAt: now,
             syncedKeyCount: keys.count,
             lastSyncedAt: now
         )
-        macs.append(mac)
-        return mac
+        hosts.append(host)
+        return host
     }
 
-    func listMacs() async throws -> [PairedMac] {
-        macs
+    func listHosts() async throws -> [PairedHost] {
+        hosts
     }
 
-    func unpairMac(macID: String) async throws {
-        macs.removeAll { $0.id == macID }
-        pendingByMac.removeValue(forKey: macID)
+    func unpairHost(hostID: String) async throws {
+        hosts.removeAll { $0.id == hostID }
+        pendingByHost.removeValue(forKey: hostID)
     }
 
-    func syncKeys(macID: String, apnsToken: String?) async throws {
-        syncedMacIDs.append(macID)
-        if let idx = macs.firstIndex(where: { $0.id == macID }) {
-            let old = macs[idx]
-            macs[idx] = PairedMac(
+    func syncKeys(hostID: String, apnsToken: String?) async throws {
+        syncedHostIDs.append(hostID)
+        if let idx = hosts.firstIndex(where: { $0.id == hostID }) {
+            let old = hosts[idx]
+            hosts[idx] = PairedHost(
                 id: old.id,
                 name: old.name,
                 signingAddr: old.signingAddr,
@@ -1496,13 +1496,13 @@ actor InMemoryCoreBridge: PocketSignerCoreProtocol {
         }
     }
 
-    func pollPending(macID: String, waitSeconds: Int) async throws -> [PendingView] {
-        pendingByMac[macID] ?? defaultPending
+    func pollPending(hostID: String, waitSeconds: Int) async throws -> [PendingView] {
+        pendingByHost[hostID] ?? defaultPending
     }
 
-    func prepareSwiftSign(macID: String, reqID: String) async throws -> SwiftSignPrep {
+    func prepareSwiftSign(hostID: String, reqID: String) async throws -> SwiftSignPrep {
         prepareSwiftSignCalls += 1
-        let items = pendingByMac[macID] ?? defaultPending
+        let items = pendingByHost[hostID] ?? defaultPending
         guard let item = items.first(where: { $0.challenge.requestID == reqID }) else {
             throw PocketSignerCoreError.bridgeFailure("request not found")
         }
@@ -1517,20 +1517,20 @@ actor InMemoryCoreBridge: PocketSignerCoreProtocol {
         )
     }
 
-    func approveWithSwiftSignature(macID: String, reqID: String, submission: SwiftSignatureSubmission) async throws {
+    func approveWithSwiftSignature(hostID: String, reqID: String, submission: SwiftSignatureSubmission) async throws {
         submittedSwiftSignatures[reqID] = submission
-        approvedMacByRequestID[reqID] = macID
-        pendingByMac[macID]?.removeAll { $0.challenge.requestID == reqID }
+        approvedHostByRequestID[reqID] = hostID
+        pendingByHost[hostID]?.removeAll { $0.challenge.requestID == reqID }
         defaultPending.removeAll { $0.challenge.requestID == reqID }
     }
 
-    func approveWithKey(macID: String, reqID: String, keyID: String, privateEnvelope: Data) async throws {
+    func approveWithKey(hostID: String, reqID: String, keyID: String, privateEnvelope: Data) async throws {
         guard privateEnvelope.contains(where: { $0 != 0 }) else {
             throw PocketSignerCoreError.bridgeFailure("received all-zero envelope")
         }
         approvedWithKeyRequests.append(reqID)
-        approvedMacByRequestID[reqID] = macID
-        pendingByMac[macID]?.removeAll { $0.challenge.requestID == reqID }
+        approvedHostByRequestID[reqID] = hostID
+        pendingByHost[hostID]?.removeAll { $0.challenge.requestID == reqID }
         defaultPending.removeAll { $0.challenge.requestID == reqID }
     }
 
@@ -1538,9 +1538,9 @@ actor InMemoryCoreBridge: PocketSignerCoreProtocol {
         lastPrivateEnvelopeWasZeroedByCaller = wasZeroed
     }
 
-    func reject(macID: String, reqID: String, reason: String) async throws {
+    func reject(hostID: String, reqID: String, reason: String) async throws {
         rejectedRequests[reqID] = reason
-        pendingByMac[macID]?.removeAll { $0.challenge.requestID == reqID }
+        pendingByHost[hostID]?.removeAll { $0.challenge.requestID == reqID }
         defaultPending.removeAll { $0.challenge.requestID == reqID }
     }
 

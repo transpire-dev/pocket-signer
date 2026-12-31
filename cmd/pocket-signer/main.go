@@ -35,13 +35,13 @@ func defaultConfigDir() string {
 func usage(w io.Writer) {
 	fmt.Fprintln(w, `Usage: pocket-signer [--config-dir DIR] <command> [args]
 
-Mac SSH agent daemon and CLI for Pocket Signer.
+SSH agent daemon and CLI for Pocket Signer (macOS and Linux).
 
 Global flags:
   --config-dir DIR     Config/state directory (default ~/.config/pocket-signer or $POCKET_SIGNER_CONFIG_DIR)
 
 Commands:
-  agent [--config-dir DIR] [--socket PATH] [--control-socket PATH] [--derp-map-url URL] [--mac-name NAME]
+  agent [--config-dir DIR] [--socket PATH] [--control-socket PATH] [--derp-map-url URL] [--host-name NAME]
                        Run the SSH agent daemon and tailcat listeners
   pair [--name LABEL] [--timeout 2m]
                        Show pairing QR code and wait for an iPhone to pair
@@ -312,7 +312,7 @@ func cmdStatus(defaultDir string, args []string, stdout, stderr io.Writer) error
 		redactedAddr = transport.Redact(st.SigningAddr, st.SigningAddr)
 	}
 
-	fmt.Fprintf(stdout, "Daemon:          running (%s / %s)\n", st.MacName, st.MacID)
+	fmt.Fprintf(stdout, "Daemon:          running (%s / %s)\n", st.HostName, st.HostID)
 	fmt.Fprintf(stdout, "Agent socket:    %s\n", st.AgentSocketPath)
 	fmt.Fprintf(stdout, "Control socket:  %s\n", st.ControlSocketPath)
 	fmt.Fprintf(stdout, "Signing listen:  %s\n", listenerState)

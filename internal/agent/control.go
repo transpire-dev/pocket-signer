@@ -25,10 +25,10 @@ const (
 	defaultControlTimeout = 10 * time.Second
 )
 
-// StatusInfo summarizes live Mac daemon state returned by ControlClient.Status.
+// StatusInfo summarizes live host daemon state returned by ControlClient.Status.
 type StatusInfo struct {
-	MacID               string `json:"mac_id"`
-	MacName             string `json:"mac_name"`
+	HostID              string `json:"host_id"`
+	HostName            string `json:"host_name"`
 	AgentSocketPath     string `json:"agent_socket_path"`
 	ControlSocketPath   string `json:"control_socket_path"`
 	SigningAddr         string `json:"signing_addr,omitempty"`
@@ -71,7 +71,7 @@ type controlResponse struct {
 }
 
 type startPairParams struct {
-	MacName   string `json:"mac_name"`
+	HostName  string `json:"host_name"`
 	TimeoutMS int64  `json:"timeout_ms"`
 }
 
@@ -173,10 +173,10 @@ func (c *ControlClient) Status() (*StatusInfo, error) {
 	return &out, nil
 }
 
-func (c *ControlClient) StartPair(ctx context.Context, macName string, timeout time.Duration) (*PairSessionInfo, error) {
+func (c *ControlClient) StartPair(ctx context.Context, hostName string, timeout time.Duration) (*PairSessionInfo, error) {
 	var out PairSessionInfo
 	err := c.call(ctx, controlMethodStartPair, startPairParams{
-		MacName:   macName,
+		HostName:  hostName,
 		TimeoutMS: timeout.Milliseconds(),
 	}, &out)
 	if err != nil {
@@ -295,7 +295,7 @@ func (d *Daemon) dispatchControl(conn net.Conn, req controlRequest) (any, error)
 				return nil, fmt.Errorf("decode start_pair params: %w", err)
 			}
 		}
-		return d.startPair(p.MacName, time.Duration(p.TimeoutMS)*time.Millisecond)
+		return d.startPair(p.HostName, time.Duration(p.TimeoutMS)*time.Millisecond)
 
 	case controlMethodWaitPair:
 		var p waitPairParams

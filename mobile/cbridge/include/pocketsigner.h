@@ -33,24 +33,24 @@ int   ps_delete_key_metadata(const char* key_id, char** err_out);
 char* ps_rename_key(const char* key_id, const char* new_label, char** err_out);
 char* ps_list_keys(char** err_out);
 
-/* Macs & Pairing */
+/* Hosts & Pairing */
 char* ps_pair(const char* uri, const char* device_name, const char* apns_token, char** err_out);
-char* ps_list_macs(char** err_out);
-int   ps_unpair_mac(const char* mac_id, char** err_out);
-int   ps_sync_keys(const char* mac_id, const char* apns_token, char** err_out);
+char* ps_list_hosts(char** err_out);
+int   ps_unpair_host(const char* host_id, char** err_out);
+int   ps_sync_keys(const char* host_id, const char* apns_token, char** err_out);
 
 /* Signing & Inspection */
-char* ps_poll_pending(const char* mac_id, int wait_seconds, char** err_out);
-char* ps_prepare_swift_sign(const char* mac_id, const char* req_id, char** err_out);
-int   ps_approve_with_swift_signature(const char* mac_id, const char* req_id, const char* sig_json, char** err_out);
+char* ps_poll_pending(const char* host_id, int wait_seconds, char** err_out);
+char* ps_prepare_swift_sign(const char* host_id, const char* req_id, char** err_out);
+int   ps_approve_with_swift_signature(const char* host_id, const char* req_id, const char* sig_json, char** err_out);
 int   ps_approve_with_key(
-    const char* mac_id,
+    const char* host_id,
     const char* req_id,
     const char* key_id,
     const uint8_t* private_envelope,
     int private_envelope_len,
     char** err_out);
-int   ps_reject(const char* mac_id, const char* req_id, const char* reason, char** err_out);
+int   ps_reject(const char* host_id, const char* req_id, const char* reason, char** err_out);
 char* ps_inspect_payload(
     const uint8_t* to_sign,
     int to_sign_len,

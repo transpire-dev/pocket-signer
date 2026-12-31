@@ -89,7 +89,7 @@ final class XCFrameworkBridge: PocketSignerCoreProtocol, @unchecked Sendable {
         return try PocketSignerJSON.makeDecoder().decode([PublicKeyInfo].self, from: jsonData)
     }
 
-    func pair(uri: String, deviceName: String, apnsToken: String?) async throws -> PairedMac {
+    func pair(uri: String, deviceName: String, apnsToken: String?) async throws -> PairedHost {
         let jsonData = try await runJSONCall { errOut in
             uri.withCString { uriPtr in
                 deviceName.withCString { namePtr in
@@ -102,52 +102,52 @@ final class XCFrameworkBridge: PocketSignerCoreProtocol, @unchecked Sendable {
                 }
             }
         }
-        return try PocketSignerJSON.makeDecoder().decode(PairedMac.self, from: jsonData)
+        return try PocketSignerJSON.makeDecoder().decode(PairedHost.self, from: jsonData)
     }
 
-    func listMacs() async throws -> [PairedMac] {
+    func listHosts() async throws -> [PairedHost] {
         let jsonData = try await runJSONCall { errOut in
-            ps_list_macs(errOut)
+            ps_list_hosts(errOut)
         }
-        return try PocketSignerJSON.makeDecoder().decode([PairedMac].self, from: jsonData)
+        return try PocketSignerJSON.makeDecoder().decode([PairedHost].self, from: jsonData)
     }
 
-    func unpairMac(macID: String) async throws {
+    func unpairHost(hostID: String) async throws {
         try await runIntCall { errOut in
-            macID.withCString { ptr in
-                ps_unpair_mac(ptr, errOut)
+            hostID.withCString { ptr in
+                ps_unpair_host(ptr, errOut)
             }
         }
     }
 
-    func syncKeys(macID: String, apnsToken: String?) async throws {
+    func syncKeys(hostID: String, apnsToken: String?) async throws {
         try await runIntCall { errOut in
-            macID.withCString { macPtr in
+            hostID.withCString { hostPtr in
                 if let apnsToken, !apnsToken.isEmpty {
                     return apnsToken.withCString { tokPtr in
-                        ps_sync_keys(macPtr, tokPtr, errOut)
+                        ps_sync_keys(hostPtr, tokPtr, errOut)
                     }
                 }
-                return ps_sync_keys(macPtr, nil, errOut)
+                return ps_sync_keys(hostPtr, nil, errOut)
             }
         }
     }
 
-    func pollPending(macID: String, waitSeconds: Int) async throws -> [PendingView] {
+    func pollPending(hostID: String, waitSeconds: Int) async throws -> [PendingView] {
         let clamped = Int32(max(0, min(waitSeconds, 300)))
         let jsonData = try await runJSONCall { errOut in
-            macID.withCString { macPtr in
-                ps_poll_pending(macPtr, clamped, errOut)
+            hostID.withCString { hostPtr in
+                ps_poll_pending(hostPtr, clamped, errOut)
             }
         }
         return try PocketSignerJSON.makeDecoder().decode([PendingView].self, from: jsonData)
     }
 
-    func prepareSwiftSign(macID: String, reqID: String) async throws -> SwiftSignPrep {
+    func prepareSwiftSign(hostID: String, reqID: String) async throws -> SwiftSignPrep {
         let jsonData = try await runJSONCall { errOut in
-            macID.withCString { macPtr in
+            hostID.withCString { hostPtr in
                 reqID.withCString { reqPtr in
-                    ps_prepare_swift_sign(macPtr, reqPtr, errOut)
+                    ps_prepare_swift_sign(hostPtr, reqPtr, errOut)
                 }
             }
         }
@@ -155,7 +155,7 @@ final class XCFrameworkBridge: PocketSignerCoreProtocol, @unchecked Sendable {
     }
 
     func approveWithSwiftSignature(
-        macID: String,
+        hostID: String,
         reqID: String,
         submission: SwiftSignatureSubmission
     ) async throws {
@@ -164,10 +164,10 @@ final class XCFrameworkBridge: PocketSignerCoreProtocol, @unchecked Sendable {
             throw PocketSignerCoreError.invalidData("Failed to encode SwiftSignatureSubmission as UTF-8")
         }
         try await runIntCall { errOut in
-            macID.withCString { macPtr in
+            hostID.withCString { hostPtr in
                 reqID.withCString { reqPtr in
                     sigJSON.withCString { sigPtr in
-                        ps_approve_with_swift_signature(macPtr, reqPtr, sigPtr, errOut)
+                        ps_approve_with_swift_signature(hostPtr, reqPtr, sigPtr, errOut)
                     }
                 }
             }
@@ -175,7 +175,7 @@ final class XCFrameworkBridge: PocketSignerCoreProtocol, @unchecked Sendable {
     }
 
     func approveWithKey(
-        macID: String,
+        hostID: String,
         reqID: String,
         keyID: String,
         privateEnvelope: Data
@@ -183,13 +183,13 @@ final class XCFrameworkBridge: PocketSignerCoreProtocol, @unchecked Sendable {
         try await runIntCall { errOut in
             var copy = Data(privateEnvelope)
             defer { zeroize(&copy) }
-            return macID.withCString { macPtr in
+            return hostID.withCString { hostPtr in
                 reqID.withCString { reqPtr in
                     keyID.withCString { keyPtr in
                         copy.withUnsafeBytes { rawBuf in
                             let bytePtr = rawBuf.bindMemory(to: UInt8.self).baseAddress
                             return ps_approve_with_key(
-                                macPtr,
+                                hostPtr,
                                 reqPtr,
                                 keyPtr,
                                 bytePtr,
@@ -203,12 +203,12 @@ final class XCFrameworkBridge: PocketSignerCoreProtocol, @unchecked Sendable {
         }
     }
 
-    func reject(macID: String, reqID: String, reason: String) async throws {
+    func reject(hostID: String, reqID: String, reason: String) async throws {
         try await runIntCall { errOut in
-            macID.withCString { macPtr in
+            hostID.withCString { hostPtr in
                 reqID.withCString { reqPtr in
                     reason.withCString { reasonPtr in
-                        ps_reject(macPtr, reqPtr, reasonPtr, errOut)
+                        ps_reject(hostPtr, reqPtr, reasonPtr, errOut)
                     }
                 }
             }

@@ -29,7 +29,7 @@ func cmdAgent(defaultDir string, args []string, stdout, stderr io.Writer) error 
 	socketPath := fs.String("socket", "", "override SSH agent Unix socket path")
 	ctrlSocket := fs.String("control-socket", "", "override control Unix socket path")
 	derpMapURL := fs.String("derp-map-url", "", "optional custom DERP map URL for tailcat")
-	macName := fs.String("mac-name", "", "display name advertised during pairing")
+	hostName := fs.String("host-name", "", "display name advertised during pairing")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -101,8 +101,8 @@ func cmdAgent(defaultDir string, args []string, stdout, stderr io.Writer) error 
 		PushFactory: push.ForDevice,
 		SignTimeout: time.Duration(cfg.SignTimeoutSeconds) * time.Second,
 		Logf:        redactedLogf,
-		MacID:       deriveMacID(serverID.Private.Public()),
-		MacName:     *macName,
+		HostID:      deriveHostID(serverID.Private.Public()),
+		HostName:    *hostName,
 	})
 	if err != nil {
 		return err
@@ -121,8 +121,8 @@ func cmdAgent(defaultDir string, args []string, stdout, stderr io.Writer) error 
 	return daemon.Close()
 }
 
-func deriveMacID(pub key.NodePublic) string {
+func deriveHostID(pub key.NodePublic) string {
 	raw := pub.Raw32()
 	sum := sha256.Sum256(raw[:])
-	return "mac-" + hex.EncodeToString(sum[:8])
+	return "host-" + hex.EncodeToString(sum[:8])
 }

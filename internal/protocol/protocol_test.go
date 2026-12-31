@@ -60,8 +60,8 @@ func TestFrameRoundTripAllMessages(t *testing.T) {
 			msg: PairResponse{
 				V:           Version,
 				Type:        TypePairResponse,
-				MacID:       "mac-1",
-				MacName:     "Gavin's Mac",
+				HostID:      "host-1",
+				HostName:    "Gavin's Workstation",
 				SigningAddr: "tc://node:7744",
 			},
 			newDst: func() any { return &PairResponse{} },

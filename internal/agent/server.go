@@ -36,7 +36,7 @@ const (
 	pairingConnReadTimeout     = 15 * time.Second
 )
 
-// DaemonConfig configures a Mac pocket-signer Daemon.
+// DaemonConfig configures a host pocket-signer Daemon (macOS or Linux).
 type DaemonConfig struct {
 	Store               *state.Store
 	ListenSigning       func(ctx context.Context, allowed []key.NodePublic, onConn func(*transport.PeerConn)) (transport.Listener, error)
@@ -46,8 +46,8 @@ type DaemonConfig struct {
 	SignTimeout         time.Duration
 	PairingDrainTimeout time.Duration
 	Logf                func(format string, args ...any)
-	MacID               string
-	MacName             string
+	HostID              string
+	HostName            string
 }
 
 type pairResult struct {
@@ -58,7 +58,7 @@ type pairResult struct {
 type pairSession struct {
 	id        string
 	token     string
-	macName   string
+	hostName  string
 	expiresAt time.Time
 
 	mu       sync.Mutex
@@ -137,19 +137,19 @@ func (s *pairSession) finish(dev *state.Device, err error) {
 	close(s.done)
 }
 
-// Daemon runs the Mac SSH agent socket, control IPC socket, pending signing broker,
+// Daemon runs the host SSH agent socket, control IPC socket, pending signing broker,
 // ephemeral certificate store, and tailcat signing/pairing listeners.
 type Daemon struct {
-	store         *state.Store
-	listenSigning func(ctx context.Context, allowed []key.NodePublic, onConn func(*transport.PeerConn)) (transport.Listener, error)
-	listenPairing func(ctx context.Context, onConn func(*transport.PeerConn)) (transport.Listener, error)
-	pushFactory   func(state.Config, state.Device) (push.Notifier, error)
+	store               *state.Store
+	listenSigning       func(ctx context.Context, allowed []key.NodePublic, onConn func(*transport.PeerConn)) (transport.Listener, error)
+	listenPairing       func(ctx context.Context, onConn func(*transport.PeerConn)) (transport.Listener, error)
+	pushFactory         func(state.Config, state.Device) (push.Notifier, error)
 	clock               func() time.Time
 	signTimeout         time.Duration
 	pairingDrainTimeout time.Duration
 	logf                func(format string, args ...any)
-	macID               string
-	macName             string
+	hostID              string
+	hostName            string
 
 	agentSocketPath   string
 	controlSocketPath string
@@ -208,20 +208,20 @@ func NewDaemon(cfg DaemonConfig) (*Daemon, error) {
 	if logf == nil {
 		logf = log.Printf
 	}
-	macID := cfg.MacID
-	if macID == "" {
+	hostID := cfg.HostID
+	if hostID == "" {
 		id, err := randomID(16)
 		if err != nil {
 			return nil, err
 		}
-		macID = "mac-" + id
+		hostID = "host-" + id
 	}
-	macName := cfg.MacName
-	if macName == "" {
+	hostName := cfg.HostName
+	if hostName == "" {
 		if h, err := os.Hostname(); err == nil && h != "" {
-			macName = h
+			hostName = h
 		} else {
-			macName = "Mac"
+			hostName = "Host"
 		}
 	}
 
@@ -239,8 +239,8 @@ func NewDaemon(cfg DaemonConfig) (*Daemon, error) {
 		signTimeout:         cfg.SignTimeout,
 		pairingDrainTimeout: pairingDrainTimeout,
 		logf:                logf,
-		macID:               macID,
-		macName:             macName,
+		hostID:              hostID,
+		hostName:            hostName,
 		agentSocketPath:     scfg.SocketPath,
 		controlSocketPath:   scfg.ControlSocketPath,
 		broker:              newBroker(clock),
@@ -766,7 +766,7 @@ func (d *Daemon) handleSigningConn(conn *transport.PeerConn) {
 	}
 }
 
-func (d *Daemon) startPair(macName string, timeout time.Duration) (*PairSessionInfo, error) {
+func (d *Daemon) startPair(hostName string, timeout time.Duration) (*PairSessionInfo, error) {
 	d.mu.Lock()
 	closed := d.closed
 	runCtx := d.ctx
@@ -775,8 +775,8 @@ func (d *Daemon) startPair(macName string, timeout time.Duration) (*PairSessionI
 		return nil, errors.New("agent: daemon is not running")
 	}
 
-	if macName == "" {
-		macName = d.macName
+	if hostName == "" {
+		hostName = d.hostName
 	}
 	if timeout <= 0 {
 		timeout = defaultPairTimeout
@@ -797,7 +797,7 @@ func (d *Daemon) startPair(macName string, timeout time.Duration) (*PairSessionI
 	sess := &pairSession{
 		id:        sessionID,
 		token:     token,
-		macName:   macName,
+		hostName:  hostName,
 		expiresAt: d.clock().UTC().Add(timeout),
 		done:      make(chan struct{}),
 	}
@@ -813,7 +813,7 @@ func (d *Daemon) startPair(macName string, timeout time.Duration) (*PairSessionI
 		Version: protocol.Version,
 		Addr:    listener.Addr(),
 		Token:   token,
-		Name:    macName,
+		Name:    hostName,
 	})
 	if err != nil {
 		_ = listener.Close()
@@ -978,8 +978,8 @@ func (d *Daemon) handlePairingConn(sess *pairSession, conn *transport.PeerConn) 
 	resp := protocol.PairResponse{
 		V:           protocol.Version,
 		Type:        protocol.TypePairResponse,
-		MacID:       d.macID,
-		MacName:     sess.macName,
+		HostID:      d.hostID,
+		HostName:    sess.hostName,
 		SigningAddr: signingAddr,
 	}
 	if err := protocol.WriteFrame(conn, resp); err != nil {
@@ -1024,8 +1024,8 @@ func (d *Daemon) status() (*StatusInfo, error) {
 	}
 	signingAddr := d.SigningAddr()
 	return &StatusInfo{
-		MacID:               d.macID,
-		MacName:             d.macName,
+		HostID:              d.hostID,
+		HostName:            d.hostName,
 		AgentSocketPath:     d.agentSocketPath,
 		ControlSocketPath:   d.controlSocketPath,
 		SigningAddr:         signingAddr,

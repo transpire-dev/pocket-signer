@@ -194,7 +194,7 @@ func newTestHarness(t *testing.T, devices []state.Device, signTimeout time.Durat
 		Logf: func(format string, args ...any) {
 			_, _ = fmt.Fprintf(&h.logs, format+"\n", args...)
 		},
-		MacName: "Test-Mac",
+		HostName: "Test-Host",
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)

@@ -15,7 +15,7 @@ import (
 	"pocketsigner.org/internal/transport"
 )
 
-func TestDeriveMacIDPersistentAcrossServerKeyReloads(t *testing.T) {
+func TestDeriveHostIDPersistentAcrossServerKeyReloads(t *testing.T) {
 	dir := t.TempDir()
 	keyPath := filepath.Join(dir, "server-key.json")
 
@@ -46,18 +46,18 @@ func TestDeriveMacIDPersistentAcrossServerKeyReloads(t *testing.T) {
 		t.Fatalf("LoadOrCreateServerKey 2: %v", err)
 	}
 
-	macID1 := deriveMacID(id1.Private.Public())
-	macID2 := deriveMacID(id2.Private.Public())
-	if macID1 != macID2 {
-		t.Fatalf("deriveMacID not stable across reloads: %q != %q", macID1, macID2)
+	hostID1 := deriveHostID(id1.Private.Public())
+	hostID2 := deriveHostID(id2.Private.Public())
+	if hostID1 != hostID2 {
+		t.Fatalf("deriveHostID not stable across reloads: %q != %q", hostID1, hostID2)
 	}
-	if !strings.HasPrefix(macID1, "mac-") || len(macID1) != len("mac-")+16 {
-		t.Fatalf("unexpected MacID format: %q", macID1)
+	if !strings.HasPrefix(hostID1, "host-") || len(hostID1) != len("host-")+16 {
+		t.Fatalf("unexpected HostID format: %q", hostID1)
 	}
 
-	otherMacID := deriveMacID(key.NewNode().Public())
-	if otherMacID == macID1 {
-		t.Fatalf("distinct server keys collided on MacID %q", macID1)
+	otherHostID := deriveHostID(key.NewNode().Public())
+	if otherHostID == hostID1 {
+		t.Fatalf("distinct server keys collided on HostID %q", hostID1)
 	}
 }
 

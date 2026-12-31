@@ -157,13 +157,13 @@ int main(int argc, char** argv) {
 	}
 	ps_free_string(keys);
 
-	char* macs = ps_list_macs(&err);
-	if (!macs || err != NULL) die("ps_list_macs", err);
-	if (strcmp(macs, "[]") != 0) {
-		fprintf(stderr, "FAIL: list_macs = %s, want []\n", macs);
+	char* hosts = ps_list_hosts(&err);
+	if (!hosts || err != NULL) die("ps_list_hosts", err);
+	if (strcmp(hosts, "[]") != 0) {
+		fprintf(stderr, "FAIL: list_hosts = %s, want []\n", hosts);
 		return 1;
 	}
-	ps_free_string(macs);
+	ps_free_string(hosts);
 
 	return 0;
 }

@@ -111,8 +111,8 @@ func startTestMac(t *testing.T) *testMac {
 		PushFactory: func(state.Config, state.Device) (push.Notifier, error) {
 			return noopNotifier{}, nil
 		},
-		MacID:   "mac-test-1",
-		MacName: "Test MacBook",
+		HostID:   "host-test-1",
+		HostName: "Test Workstation",
 		Logf:    func(string, ...any) {},
 	})
 	if err != nil {
@@ -148,9 +148,9 @@ func (m *testMac) dialSSHAgent(t *testing.T) (sshagent.ExtendedAgent, func()) {
 	return sshagent.NewClient(conn), func() { _ = conn.Close() }
 }
 
-func pairPhone(t *testing.T, ctx context.Context, mac *testMac, eng *signer.Engine, deviceName, apnsToken string) signer.PairedMac {
+func pairPhone(t *testing.T, ctx context.Context, mac *testMac, eng *signer.Engine, deviceName, apnsToken string) signer.PairedHost {
 	t.Helper()
-	sess, err := mac.control.StartPair(ctx, "Test MacBook", 30*time.Second)
+	sess, err := mac.control.StartPair(ctx, "Test Workstation", 30*time.Second)
 	if err != nil {
 		t.Fatalf("StartPair: %v", err)
 	}
@@ -218,16 +218,16 @@ func TestFullPhoneMacRoundTrip(t *testing.T) {
 
 	// 2. Pair via PairingURI.
 	paired := pairPhone(t, ctx, mac, eng, "Gavin iPhone", "apns-tok-1")
-	if paired.ID != "mac-test-1" || paired.Name != "Test MacBook" || paired.SigningAddr == "" {
-		t.Fatalf("unexpected PairedMac: %+v", paired)
+	if paired.ID != "host-test-1" || paired.Name != "Test Workstation" || paired.SigningAddr == "" {
+		t.Fatalf("unexpected PairedHost: %+v", paired)
 	}
 
-	macs, err := eng.ListMacs()
+	hosts, err := eng.ListHosts()
 	if err != nil {
-		t.Fatalf("ListMacs: %v", err)
+		t.Fatalf("ListHosts: %v", err)
 	}
-	if len(macs) != 1 || macs[0].ID != paired.ID {
-		t.Fatalf("ListMacs = %+v, want [%s]", macs, paired.ID)
+	if len(hosts) != 1 || hosts[0].ID != paired.ID {
+		t.Fatalf("ListHosts = %+v, want [%s]", hosts, paired.ID)
 	}
 
 	// Verify Mac cached all three keys.
@@ -394,24 +394,24 @@ func TestFullPhoneMacRoundTrip(t *testing.T) {
 	if err != nil || len(reloadedKeys) != 3 {
 		t.Fatalf("reloaded ListKeys = %d, %v; want 3", len(reloadedKeys), err)
 	}
-	reloadedMacs, err := eng2.ListMacs()
-	if err != nil || len(reloadedMacs) != 1 {
-		t.Fatalf("reloaded ListMacs = %d, %v; want 1", len(reloadedMacs), err)
+	reloadedHosts, err := eng2.ListHosts()
+	if err != nil || len(reloadedHosts) != 1 {
+		t.Fatalf("reloaded ListHosts = %d, %v; want 1", len(reloadedHosts), err)
 	}
 
-	// 8. Unpair Mac.
-	if err := eng2.UnpairMac(paired.ID); err != nil {
-		t.Fatalf("UnpairMac: %v", err)
+	// 8. Unpair host.
+	if err := eng2.UnpairHost(paired.ID); err != nil {
+		t.Fatalf("UnpairHost: %v", err)
 	}
-	macs, err = eng2.ListMacs()
+	hosts, err = eng2.ListHosts()
 	if err != nil {
-		t.Fatalf("ListMacs after unpair: %v", err)
+		t.Fatalf("ListHosts after unpair: %v", err)
 	}
-	if len(macs) != 0 {
-		t.Fatalf("ListMacs after unpair = %+v, want empty", macs)
+	if len(hosts) != 0 {
+		t.Fatalf("ListHosts after unpair = %+v, want empty", hosts)
 	}
-	if _, err := eng2.PollPending(ctx, paired.ID, 0); !errors.Is(err, signer.ErrMacNotFound) {
-		t.Fatalf("PollPending after unpair err = %v, want ErrMacNotFound", err)
+	if _, err := eng2.PollPending(ctx, paired.ID, 0); !errors.Is(err, signer.ErrHostNotFound) {
+		t.Fatalf("PollPending after unpair err = %v, want ErrHostNotFound", err)
 	}
 }
 
@@ -651,8 +651,8 @@ func TestEngineConcurrentAccess(t *testing.T) {
 			if _, err := eng.ListKeys(); err != nil {
 				t.Errorf("ListKeys: %v", err)
 			}
-			if _, err := eng.ListMacs(); err != nil {
-				t.Errorf("ListMacs: %v", err)
+			if _, err := eng.ListHosts(); err != nil {
+				t.Errorf("ListHosts: %v", err)
 			}
 		}()
 	}
@@ -802,8 +802,8 @@ func startRogueChallengeMac(t *testing.T, mem *transport.MemNetwork, spoofedChal
 		_ = protocol.WriteFrame(pc, protocol.PairResponse{
 			V:           protocol.Version,
 			Type:        protocol.TypePairResponse,
-			MacID:       "rogue-mac-1",
-			MacName:     "Rogue Mac",
+			HostID:      "rogue-host-1",
+			HostName:    "Rogue Host",
 			SigningAddr: signingAddr,
 		})
 	})
@@ -1229,22 +1229,22 @@ func TestEnginePairAndSyncKeysTrackSyncedKeyCountAndTimestamp(t *testing.T) {
 		t.Fatalf("SyncKeys: %v", err)
 	}
 
-	macs, err := eng.ListMacs()
-	if err != nil || len(macs) != 1 {
-		t.Fatalf("ListMacs = %+v, %v; want 1 mac", macs, err)
+	hosts, err := eng.ListHosts()
+	if err != nil || len(hosts) != 1 {
+		t.Fatalf("ListHosts = %+v, %v; want 1 host", hosts, err)
 	}
-	if macs[0].SyncedKeyCount == nil || *macs[0].SyncedKeyCount != 2 {
-		t.Fatalf("SyncedKeyCount after sync = %v, want 2", macs[0].SyncedKeyCount)
+	if hosts[0].SyncedKeyCount == nil || *hosts[0].SyncedKeyCount != 2 {
+		t.Fatalf("SyncedKeyCount after sync = %v, want 2", hosts[0].SyncedKeyCount)
 	}
-	if macs[0].LastSyncedAt == nil || macs[0].LastSyncedAt.Before(firstSync) {
-		t.Fatalf("LastSyncedAt = %v, want >= %v", macs[0].LastSyncedAt, firstSync)
+	if hosts[0].LastSyncedAt == nil || hosts[0].LastSyncedAt.Before(firstSync) {
+		t.Fatalf("LastSyncedAt = %v, want >= %v", hosts[0].LastSyncedAt, firstSync)
 	}
 
 	// Mutating returned pointer must not mutate Engine state.
-	*macs[0].SyncedKeyCount = 999
-	macsAgain, err := eng.ListMacs()
-	if err != nil || len(macsAgain) != 1 || macsAgain[0].SyncedKeyCount == nil || *macsAgain[0].SyncedKeyCount != 2 {
-		t.Fatalf("ListMacs mutated via returned pointer: %+v", macsAgain)
+	*hosts[0].SyncedKeyCount = 999
+	hostsAgain, err := eng.ListHosts()
+	if err != nil || len(hostsAgain) != 1 || hostsAgain[0].SyncedKeyCount == nil || *hostsAgain[0].SyncedKeyCount != 2 {
+		t.Fatalf("ListHosts mutated via returned pointer: %+v", hostsAgain)
 	}
 
 	// Persists across reload.
@@ -1254,8 +1254,8 @@ func TestEnginePairAndSyncKeysTrackSyncedKeyCountAndTimestamp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen engine: %v", err)
 	}
-	reloaded, err := eng2.ListMacs()
+	reloaded, err := eng2.ListHosts()
 	if err != nil || len(reloaded) != 1 || reloaded[0].SyncedKeyCount == nil || *reloaded[0].SyncedKeyCount != 2 || reloaded[0].LastSyncedAt == nil {
-		t.Fatalf("reloaded ListMacs = %+v, %v; want SyncedKeyCount=2 with LastSyncedAt", reloaded, err)
+		t.Fatalf("reloaded ListHosts = %+v, %v; want SyncedKeyCount=2 with LastSyncedAt", reloaded, err)
 	}
 }

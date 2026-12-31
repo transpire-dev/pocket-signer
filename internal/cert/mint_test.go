@@ -132,7 +132,7 @@ func newTestPhoneAgent(t *testing.T, now time.Time, caAlgos ...string) (*testPho
 		},
 		Clock:       func() time.Time { return now },
 		SignTimeout: 5 * time.Second,
-		MacName:     "Test-Mac",
+		HostName:    "Test-Host",
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)

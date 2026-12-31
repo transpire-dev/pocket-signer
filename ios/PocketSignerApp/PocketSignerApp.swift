@@ -202,7 +202,7 @@ struct PocketSignerApp: App {
             let stateDir = try Self.preparePrivateStateDirectoryURL().path
             try await bridge.initialize(stateDir: stateDir, derpMapURL: nil)
             await appState.bootstrap()
-            if appState.selectedMac != nil {
+            if appState.selectedHost != nil {
                 await appState.refreshPending(waitSeconds: 0)
             }
         } catch {

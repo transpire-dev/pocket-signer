@@ -29,7 +29,7 @@ type PublicKeyInfo struct {
 	Fingerprint   string `json:"fingerprint"`
 }
 
-// PairRequest is sent by the iPhone to pair with a Mac agent.
+// PairRequest is sent by the iPhone to pair with a host agent (macOS or Linux).
 type PairRequest struct {
 	V               int             `json:"v"`
 	Type            string          `json:"type"`
@@ -40,16 +40,16 @@ type PairRequest struct {
 	APNsDeviceToken string          `json:"apns_device_token,omitempty"`
 }
 
-// PairResponse is returned by the Mac agent after accepting a pairing request.
+// PairResponse is returned by the host agent after accepting a pairing request.
 type PairResponse struct {
 	V           int    `json:"v"`
 	Type        string `json:"type"`
-	MacID       string `json:"mac_id"`
-	MacName     string `json:"mac_name"`
+	HostID      string `json:"host_id"`
+	HostName    string `json:"host_name"`
 	SigningAddr string `json:"signing_addr"`
 }
 
-// SyncKeysRequest updates the Mac agent's view of the iPhone's public keys.
+// SyncKeysRequest updates the host agent's view of the iPhone's public keys.
 type SyncKeysRequest struct {
 	V               int             `json:"v"`
 	Type            string          `json:"type"`
@@ -64,7 +64,7 @@ type SyncKeysResponse struct {
 	Count int    `json:"count"`
 }
 
-// PollPendingRequest long-polls the Mac agent for pending signing requests.
+// PollPendingRequest long-polls the host agent for pending signing requests.
 type PollPendingRequest struct {
 	V           int    `json:"v"`
 	Type        string `json:"type"`

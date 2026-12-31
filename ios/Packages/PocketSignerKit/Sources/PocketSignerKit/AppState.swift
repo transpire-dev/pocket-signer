@@ -7,8 +7,8 @@ import Observation
 public final class AppState {
     public var keys: [PublicKeyInfo] = []
     public var keyBackends: [String: KeyStorageBackend] = [:]
-    public var macs: [PairedMac] = []
-    public var selectedMacID: String?
+    public var hosts: [PairedHost] = []
+    public var selectedHostID: String?
     public var pendingRequests: [PendingView] = []
     public private(set) var history: [ApprovalHistoryEntry] = []
     public private(set) var historyRetention: HistoryRetention
@@ -28,7 +28,7 @@ public final class AppState {
     private let historyStore: HistoryStoreProtocol
     private let now: @Sendable () -> Date
     private let onGoEnvelopeZeroized: (@Sendable (Bool) -> Void)?
-    private var pendingMacIDs: [String: String] = [:]
+    private var pendingHostIDs: [String: String] = [:]
 
     public init(
         core: PocketSignerCoreProtocol,
@@ -49,9 +49,9 @@ public final class AppState {
         self.historyRetention = historyStore.loadRetention()
     }
 
-    public var selectedMac: PairedMac? {
-        guard let selectedMacID else { return macs.first }
-        return macs.first(where: { $0.id == selectedMacID }) ?? macs.first
+    public var selectedHost: PairedHost? {
+        guard let selectedHostID else { return hosts.first }
+        return hosts.first(where: { $0.id == selectedHostID }) ?? hosts.first
     }
 
     public func storageBackend(for key: PublicKeyInfo) -> KeyStorageBackend {
@@ -63,14 +63,14 @@ public final class AppState {
         defer { isBusy = false }
         do {
             async let loadedKeys = core.listKeys()
-            async let loadedMacs = core.listMacs()
+            async let loadedHosts = core.listHosts()
             async let loadedBackends = backendStore.loadAll()
 
             keys = try await loadedKeys
-            macs = try await loadedMacs
+            hosts = try await loadedHosts
             keyBackends = await loadedBackends
-            if selectedMacID == nil || !macs.contains(where: { $0.id == selectedMacID }) {
-                selectedMacID = macs.first?.id
+            if selectedHostID == nil || !hosts.contains(where: { $0.id == selectedHostID }) {
+                selectedHostID = hosts.first?.id
             }
             lastError = nil
             reloadHistory()
@@ -114,12 +114,12 @@ public final class AppState {
         }
     }
 
-    private func recordHistory(pending: PendingView, decision: ApprovalDecision, macID: String, keyLabel: String) {
-        let macName = macs.first(where: { $0.id == macID })?.name ?? selectedMac?.name ?? macID
+    private func recordHistory(pending: PendingView, decision: ApprovalDecision, hostID: String, keyLabel: String) {
+        let hostName = hosts.first(where: { $0.id == hostID })?.name ?? selectedHost?.name ?? hostID
         let entry = ApprovalHistoryEntry.from(
             pending: pending,
             decision: decision,
-            macName: macName,
+            hostName: hostName,
             keyLabel: keyLabel,
             timestamp: now()
         )
@@ -178,12 +178,12 @@ public final class AppState {
             }
             lastError = nil
 
-            // Best-effort sync to all paired Macs after generating a key.
-            for mac in macs {
-                try? await core.syncKeys(macID: mac.id, apnsToken: apnsDeviceToken)
+            // Best-effort sync to all paired hosts after generating a key.
+            for host in hosts {
+                try? await core.syncKeys(hostID: host.id, apnsToken: apnsDeviceToken)
             }
-            if !macs.isEmpty, let updatedMacs = try? await core.listMacs() {
-                macs = updatedMacs
+            if !hosts.isEmpty, let updatedHosts = try? await core.listHosts() {
+                hosts = updatedHosts
             }
         } catch {
             lastError = error.localizedDescription
@@ -211,12 +211,12 @@ public final class AppState {
             statusMessage = "Deleted key '\(key.label)'."
             lastError = nil
 
-            // Best-effort sync to all paired Macs after deleting a key.
-            for mac in macs {
-                try? await core.syncKeys(macID: mac.id, apnsToken: apnsDeviceToken)
+            // Best-effort sync to all paired hosts after deleting a key.
+            for host in hosts {
+                try? await core.syncKeys(hostID: host.id, apnsToken: apnsDeviceToken)
             }
-            if !macs.isEmpty, let updatedMacs = try? await core.listMacs() {
-                macs = updatedMacs
+            if !hosts.isEmpty, let updatedHosts = try? await core.listHosts() {
+                hosts = updatedHosts
             }
         } catch {
             lastError = error.localizedDescription
@@ -243,12 +243,12 @@ public final class AppState {
             statusMessage = "Renamed key to '\(updated.label)'."
             lastError = nil
 
-            // Best-effort sync to all paired Macs so ssh-add -l / pocket-signer keys reflect the new label.
-            for mac in macs {
-                try? await core.syncKeys(macID: mac.id, apnsToken: apnsDeviceToken)
+            // Best-effort sync to all paired hosts so ssh-add -l / pocket-signer keys reflect the new label.
+            for host in hosts {
+                try? await core.syncKeys(hostID: host.id, apnsToken: apnsDeviceToken)
             }
-            if !macs.isEmpty, let updatedMacs = try? await core.listMacs() {
-                macs = updatedMacs
+            if !hosts.isEmpty, let updatedHosts = try? await core.listHosts() {
+                hosts = updatedHosts
             }
         } catch {
             lastError = error.localizedDescription
@@ -266,9 +266,9 @@ public final class AppState {
                 deviceName: deviceName,
                 apnsToken: apnsDeviceToken
             )
-            macs = try await core.listMacs()
-            if selectedMacID != paired.id {
-                selectedMacID = paired.id
+            hosts = try await core.listHosts()
+            if selectedHostID != paired.id {
+                selectedHostID = paired.id
                 pendingRequests = []
             }
             pendingPairingURI = nil
@@ -279,33 +279,33 @@ public final class AppState {
         }
     }
 
-    public func unpairMac(_ mac: PairedMac) async {
+    public func unpairHost(_ host: PairedHost) async {
         isBusy = true
         defer { isBusy = false }
 
         do {
-            try await core.unpairMac(macID: mac.id)
-            macs = try await core.listMacs()
-            pendingMacIDs = pendingMacIDs.filter { $0.value != mac.id }
-            if selectedMacID == mac.id {
-                selectedMacID = macs.first?.id
+            try await core.unpairHost(hostID: host.id)
+            hosts = try await core.listHosts()
+            pendingHostIDs = pendingHostIDs.filter { $0.value != host.id }
+            if selectedHostID == host.id {
+                selectedHostID = hosts.first?.id
                 pendingRequests = []
             }
-            statusMessage = "Unpaired \(mac.name)."
+            statusMessage = "Unpaired \(host.name)."
             lastError = nil
         } catch {
             lastError = error.localizedDescription
         }
     }
 
-    public func selectMac(_ macID: String) async {
-        selectedMacID = macID
+    public func selectHost(_ hostID: String) async {
+        selectedHostID = hostID
         pendingRequests = []
         await refreshPending(waitSeconds: 0)
     }
 
-    public func syncKeys(macID: String? = nil) async {
-        guard let targetID = macID ?? selectedMac?.id else {
+    public func syncKeys(hostID: String? = nil) async {
+        guard let targetID = hostID ?? selectedHost?.id else {
             lastError = "No paired Mac selected."
             return
         }
@@ -313,9 +313,9 @@ public final class AppState {
         defer { isBusy = false }
 
         do {
-            try await core.syncKeys(macID: targetID, apnsToken: apnsDeviceToken)
-            macs = try await core.listMacs()
-            statusMessage = "Synced \(keys.count) key(s) to Mac."
+            try await core.syncKeys(hostID: targetID, apnsToken: apnsDeviceToken)
+            hosts = try await core.listHosts()
+            statusMessage = "Synced \(keys.count) key(s)."
             lastError = nil
         } catch {
             lastError = error.localizedDescription
@@ -323,9 +323,9 @@ public final class AppState {
     }
 
     public func refreshPending(waitSeconds: Int = 0) async {
-        guard let targetID = selectedMac?.id else {
+        guard let targetID = selectedHost?.id else {
             pendingRequests = []
-            pendingMacIDs = [:]
+            pendingHostIDs = [:]
             reloadHistory()
             return
         }
@@ -333,10 +333,10 @@ public final class AppState {
         defer { isBusy = false }
 
         do {
-            let polled = try await core.pollPending(macID: targetID, waitSeconds: waitSeconds)
-            guard selectedMac?.id == targetID else { return }
+            let polled = try await core.pollPending(hostID: targetID, waitSeconds: waitSeconds)
+            guard selectedHost?.id == targetID else { return }
             pendingRequests = polled
-            updatePendingMacIDs(for: targetID, items: polled)
+            updatePendingHostIDs(for: targetID, items: polled)
             lastError = nil
             reloadHistory()
         } catch {
@@ -346,7 +346,7 @@ public final class AppState {
 
     public func approve(pending: PendingView) async {
         let reqID = pending.challenge.requestID
-        guard let macID = pendingMacIDs[reqID] ?? selectedMac?.id else {
+        guard let hostID = pendingHostIDs[reqID] ?? selectedHost?.id else {
             lastError = "No paired Mac selected."
             return
         }
@@ -377,7 +377,7 @@ public final class AppState {
 
         do {
             if localKey.knownAlgorithm?.isSwiftNative == true {
-                let prep = try await core.prepareSwiftSign(macID: macID, reqID: reqID)
+                let prep = try await core.prepareSwiftSign(hostID: hostID, reqID: reqID)
                 guard prep.keyID == localKey.id, prep.algorithm == localKey.algorithm else {
                     throw PocketSignerCoreError.invalidData(
                         "Prepared signing metadata (\(prep.keyID), \(prep.algorithm)) does not match local key (\(localKey.id), \(localKey.algorithm))."
@@ -399,7 +399,7 @@ public final class AppState {
                 }
 
                 try await core.approveWithSwiftSignature(
-                    macID: macID,
+                    hostID: hostID,
                     reqID: reqID,
                     submission: submission
                 )
@@ -415,7 +415,7 @@ public final class AppState {
                     onGoEnvelopeZeroized?(allZero)
                 }
                 try await core.approveWithKey(
-                    macID: macID,
+                    hostID: hostID,
                     reqID: reqID,
                     keyID: localKey.id,
                     privateEnvelope: envelope
@@ -423,14 +423,14 @@ public final class AppState {
             }
 
             pendingRequests.removeAll { $0.challenge.requestID == reqID }
-            pendingMacIDs.removeValue(forKey: reqID)
+            pendingHostIDs.removeValue(forKey: reqID)
             if highlightedRequestID == reqID {
                 highlightedRequestID = nil
             }
             let effectiveKeyLabel = localKey.label.isEmpty ? (pending.keyLabel ?? localKey.algorithm) : localKey.label
             statusMessage = "Approved '\(pending.summary.title)'."
             lastError = nil
-            recordHistory(pending: pending, decision: .approved, macID: macID, keyLabel: effectiveKeyLabel)
+            recordHistory(pending: pending, decision: .approved, hostID: hostID, keyLabel: effectiveKeyLabel)
         } catch {
             lastError = error.localizedDescription
         }
@@ -438,7 +438,7 @@ public final class AppState {
 
     public func reject(pending: PendingView, reason: String = "Rejected on iPhone") async {
         let reqID = pending.challenge.requestID
-        guard let macID = pendingMacIDs[reqID] ?? selectedMac?.id else {
+        guard let hostID = pendingHostIDs[reqID] ?? selectedHost?.id else {
             lastError = "No paired Mac selected."
             return
         }
@@ -446,9 +446,9 @@ public final class AppState {
         defer { isBusy = false }
 
         do {
-            try await core.reject(macID: macID, reqID: reqID, reason: reason)
+            try await core.reject(hostID: hostID, reqID: reqID, reason: reason)
             pendingRequests.removeAll { $0.challenge.requestID == reqID }
-            pendingMacIDs.removeValue(forKey: reqID)
+            pendingHostIDs.removeValue(forKey: reqID)
             if highlightedRequestID == reqID {
                 highlightedRequestID = nil
             }
@@ -458,7 +458,7 @@ public final class AppState {
                 ?? pending.challenge.algorithm
             statusMessage = "Rejected request."
             lastError = nil
-            recordHistory(pending: pending, decision: .rejected, macID: macID, keyLabel: effectiveKeyLabel)
+            recordHistory(pending: pending, decision: .rejected, hostID: hostID, keyLabel: effectiveKeyLabel)
         } catch {
             lastError = error.localizedDescription
         }
@@ -483,13 +483,13 @@ public final class AppState {
     }
 
     private func refreshPendingForDeepLink(requestID: String) async {
-        guard !macs.isEmpty else {
+        guard !hosts.isEmpty else {
             pendingRequests = []
-            pendingMacIDs = [:]
+            pendingHostIDs = [:]
             return
         }
-        let initialMacID = selectedMac?.id
-        if initialMacID != nil {
+        let initialHostID = selectedHost?.id
+        if initialHostID != nil {
             await refreshPending(waitSeconds: 0)
             if pendingRequests.contains(where: { $0.challenge.requestID == requestID }) {
                 return
@@ -499,13 +499,13 @@ public final class AppState {
         isBusy = true
         defer { isBusy = false }
 
-        for mac in macs where mac.id != initialMacID {
+        for host in hosts where host.id != initialHostID {
             do {
-                let polled = try await core.pollPending(macID: mac.id, waitSeconds: 0)
+                let polled = try await core.pollPending(hostID: host.id, waitSeconds: 0)
                 if polled.contains(where: { $0.challenge.requestID == requestID }) {
-                    selectedMacID = mac.id
+                    selectedHostID = host.id
                     pendingRequests = polled
-                    updatePendingMacIDs(for: mac.id, items: polled)
+                    updatePendingHostIDs(for: host.id, items: polled)
                     lastError = nil
                     return
                 }
@@ -515,24 +515,24 @@ public final class AppState {
         }
     }
 
-    private func updatePendingMacIDs(for macID: String, items: [PendingView]) {
+    private func updatePendingHostIDs(for hostID: String, items: [PendingView]) {
         let activeIDs = Set(items.map(\.challenge.requestID))
-        pendingMacIDs = pendingMacIDs.filter { key, value in
-            value != macID || activeIDs.contains(key)
+        pendingHostIDs = pendingHostIDs.filter { key, value in
+            value != hostID || activeIDs.contains(key)
         }
         for item in items {
-            pendingMacIDs[item.challenge.requestID] = macID
+            pendingHostIDs[item.challenge.requestID] = hostID
         }
     }
 
     public func updateAPNsToken(_ tokenHex: String) async {
         apnsDeviceToken = tokenHex
         apnsStatusMessage = "Registered for APNs wake-up alerts."
-        for mac in macs {
-            try? await core.syncKeys(macID: mac.id, apnsToken: tokenHex)
+        for host in hosts {
+            try? await core.syncKeys(hostID: host.id, apnsToken: tokenHex)
         }
-        if !macs.isEmpty, let updatedMacs = try? await core.listMacs() {
-            macs = updatedMacs
+        if !hosts.isEmpty, let updatedHosts = try? await core.listHosts() {
+            hosts = updatedHosts
         }
     }
 

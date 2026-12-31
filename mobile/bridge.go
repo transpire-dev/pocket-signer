@@ -249,7 +249,7 @@ func ListKeys() ([]byte, error) {
 	return json.Marshal(keys)
 }
 
-// Pair completes a pairing handshake from uri and returns PairedMac JSON.
+// Pair completes a pairing handshake from uri and returns PairedHost JSON.
 func Pair(uri, deviceName, apnsToken string) ([]byte, error) {
 	eng, err := getEngine()
 	if err != nil {
@@ -265,45 +265,45 @@ func Pair(uri, deviceName, apnsToken string) ([]byte, error) {
 	return json.Marshal(paired)
 }
 
-// ListMacs returns all paired Macs as a JSON array.
-func ListMacs() ([]byte, error) {
+// ListHosts returns all paired hosts as a JSON array.
+func ListHosts() ([]byte, error) {
 	eng, err := getEngine()
 	if err != nil {
 		return nil, err
 	}
-	macs, err := eng.ListMacs()
+	hosts, err := eng.ListHosts()
 	if err != nil {
 		return nil, err
 	}
-	if macs == nil {
-		macs = []signer.PairedMac{}
+	if hosts == nil {
+		hosts = []signer.PairedHost{}
 	}
-	return json.Marshal(macs)
+	return json.Marshal(hosts)
 }
 
-// UnpairMac removes macID from local state.
-func UnpairMac(macID string) error {
+// UnpairHost removes hostID from local state.
+func UnpairHost(hostID string) error {
 	eng, err := getEngine()
 	if err != nil {
 		return err
 	}
-	return eng.UnpairMac(macID)
+	return eng.UnpairHost(hostID)
 }
 
-// SyncKeys sends the phone's current public keys and optional APNs token to macID.
-func SyncKeys(macID, apnsToken string) error {
+// SyncKeys sends the phone's current public keys and optional APNs token to hostID.
+func SyncKeys(hostID, apnsToken string) error {
 	eng, err := getEngine()
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), defaultRPCTimeout)
 	defer cancel()
-	return eng.SyncKeys(ctx, macID, apnsToken)
+	return eng.SyncKeys(ctx, hostID, apnsToken)
 }
 
-// PollPending long-polls macID for pending signing challenges and returns []PendingView JSON
+// PollPending long-polls hostID for pending signing challenges and returns []PendingView JSON
 // including phone-verified inspect.Summary fields.
-func PollPending(macID string, waitSeconds int) ([]byte, error) {
+func PollPending(hostID string, waitSeconds int) ([]byte, error) {
 	eng, err := getEngine()
 	if err != nil {
 		return nil, err
@@ -314,7 +314,7 @@ func PollPending(macID string, waitSeconds int) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(waitSeconds)*time.Second+pollTimeoutBuffer)
 	defer cancel()
 
-	views, err := eng.PollPending(ctx, macID, waitSeconds)
+	views, err := eng.PollPending(ctx, hostID, waitSeconds)
 	if err != nil {
 		return nil, err
 	}
@@ -335,12 +335,12 @@ func isSwiftSignableAlgorithm(algo string) bool {
 
 // PrepareSwiftSign returns the challenge bytes and domain-separated inputs needed for
 // Swift to sign natively in Secure Enclave / CryptoKit.
-func PrepareSwiftSign(macID, reqID string) ([]byte, error) {
+func PrepareSwiftSign(hostID, reqID string) ([]byte, error) {
 	eng, err := getEngine()
 	if err != nil {
 		return nil, err
 	}
-	ch, err := eng.GetPendingChallenge(macID, reqID)
+	ch, err := eng.GetPendingChallenge(hostID, reqID)
 	if err != nil {
 		return nil, err
 	}
@@ -372,13 +372,13 @@ func PrepareSwiftSign(macID, reqID string) ([]byte, error) {
 
 // ApproveWithSwiftSignature parses a Swift-produced signature (ECDSA DER or raw r||s,
 // plus ML-DSA-87 signature for ssh-mldsa87-p384), cryptographically verifies it against
-// the local public key blob, and submits the approval to macID.
-func ApproveWithSwiftSignature(macID, reqID string, sigJSON []byte) error {
+// the local public key blob, and submits the approval to hostID.
+func ApproveWithSwiftSignature(hostID, reqID string, sigJSON []byte) error {
 	eng, err := getEngine()
 	if err != nil {
 		return err
 	}
-	ch, err := eng.GetPendingChallenge(macID, reqID)
+	ch, err := eng.GetPendingChallenge(hostID, reqID)
 	if err != nil {
 		return err
 	}
@@ -417,12 +417,12 @@ func ApproveWithSwiftSignature(macID, reqID string, sigJSON []byte) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), defaultRPCTimeout)
 	defer cancel()
-	return eng.SubmitPrecomputedSignature(ctx, macID, reqID, sig)
+	return eng.SubmitPrecomputedSignature(ctx, hostID, reqID, sig)
 }
 
 // ApproveWithKey signs a pending challenge inside Go using a transient copy of
 // privateEnvelope (used for ssh-mldsa44-ed25519) and immediately clears the buffer.
-func ApproveWithKey(macID, reqID, keyID string, privateEnvelope []byte) error {
+func ApproveWithKey(hostID, reqID, keyID string, privateEnvelope []byte) error {
 	buf := make([]byte, len(privateEnvelope))
 	copy(buf, privateEnvelope)
 	defer clear(buf)
@@ -433,18 +433,18 @@ func ApproveWithKey(macID, reqID, keyID string, privateEnvelope []byte) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), defaultRPCTimeout)
 	defer cancel()
-	return eng.ApproveWithKeyBytes(ctx, macID, reqID, keyID, buf)
+	return eng.ApproveWithKeyBytes(ctx, hostID, reqID, keyID, buf)
 }
 
-// Reject submits a rejection decision for reqID to macID.
-func Reject(macID, reqID, reason string) error {
+// Reject submits a rejection decision for reqID to hostID.
+func Reject(hostID, reqID, reason string) error {
 	eng, err := getEngine()
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), defaultRPCTimeout)
 	defer cancel()
-	return eng.Reject(ctx, macID, reqID, reason)
+	return eng.Reject(ctx, hostID, reqID, reason)
 }
 
 // InspectPayload parses raw signing payload bytes into a verified inspect.Summary JSON.

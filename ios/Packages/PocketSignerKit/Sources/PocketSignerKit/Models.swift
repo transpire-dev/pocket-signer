@@ -137,7 +137,7 @@ public struct PublicKeyInfo: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-public struct PairedMac: Codable, Sendable, Equatable, Identifiable {
+public struct PairedHost: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let name: String
     public let signingAddr: String
