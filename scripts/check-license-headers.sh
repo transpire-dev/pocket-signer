@@ -64,7 +64,7 @@ cd "${REPO_ROOT}"
 FILES=()
 while IFS= read -r -d '' f; do
     case "${f}" in
-        *.go|*.swift|*.h|*.modulemap|*.sh|*.xcconfig|*.yml|*.yaml|*.plist|*.entitlements|*.svg)
+        *.go|*.swift|*.h|*.modulemap|*.sh|*.xcconfig|*.yml|*.yaml|*.plist|*.entitlements|*.xcprivacy|*.svg)
             FILES+=("${f}")
             ;;
     esac
@@ -154,7 +154,7 @@ add_header() {
                 cat "${file}"
             } >"${ACTIVE_TMP}"
             ;;
-        *.plist|*.entitlements)
+        *.plist|*.entitlements|*.xcprivacy)
             # Insert XML comment immediately before <plist (works with or without DOCTYPE/XML decl).
             awk -v year="${COPYRIGHT_YEAR}" -v holder="${COPYRIGHT_HOLDER}" -v spdx="${SPDX_ID}" '
                 BEGIN { inserted = 0 }
