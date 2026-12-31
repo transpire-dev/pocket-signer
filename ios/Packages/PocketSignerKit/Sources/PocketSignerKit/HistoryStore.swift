@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum ApprovalDecision: String, Codable, Sendable, Equatable {
@@ -319,7 +320,13 @@ public final class FileHistoryStore: HistoryStoreProtocol, @unchecked Sendable {
             return []
         }
         let data = try Data(contentsOf: fileURL)
-        return try PocketSignerJSON.makeDecoder().decode([ApprovalHistoryEntry].self, from: data)
+        do {
+            return try PocketSignerJSON.makeDecoder().decode([ApprovalHistoryEntry].self, from: data)
+        } catch is DecodingError {
+            // Recover cleanly from truncated or corrupted JSON so history recording never stalls.
+            try? removeIfExistsLocked(fileURL)
+            return []
+        }
     }
 
     private func writeEntriesLocked(_ entries: [ApprovalHistoryEntry]) throws {
@@ -336,23 +343,82 @@ public final class FileHistoryStore: HistoryStoreProtocol, @unchecked Sendable {
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
+        } else {
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dirURL.path)
         }
         var dirValues = URLResourceValues()
         dirValues.isExcludedFromBackup = true
         try dirURL.setResourceValues(dirValues)
 
-        #if os(iOS)
-        let options: Data.WritingOptions = [.atomic, .completeFileProtection]
-        #else
-        let options: Data.WritingOptions = [.atomic]
-        #endif
-        try data.write(to: targetURL, options: options)
+        var tmpURL = dirURL.appendingPathComponent(
+            ".\(targetURL.lastPathComponent).tmp-\(UUID().uuidString)",
+            isDirectory: false
+        )
+        let fd = Darwin.open(tmpURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
+        guard fd >= 0 else {
+            throw posixError("open temp history file", code: errno)
+        }
 
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetURL.path)
-        var fileURLCopy = targetURL
-        var fileValues = URLResourceValues()
-        fileValues.isExcludedFromBackup = true
-        try fileURLCopy.setResourceValues(fileValues)
+        var fdOpen = true
+        var cleanupTemp = true
+        defer {
+            if fdOpen {
+                _ = Darwin.close(fd)
+            }
+            if cleanupTemp {
+                _ = Darwin.unlink(tmpURL.path)
+            }
+        }
+
+        if Darwin.fchmod(fd, mode_t(0o600)) != 0 {
+            throw posixError("fchmod temp history file", code: errno)
+        }
+
+        #if os(iOS)
+        try fm.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: tmpURL.path)
+        #endif
+
+        var tmpValues = URLResourceValues()
+        tmpValues.isExcludedFromBackup = true
+        try tmpURL.setResourceValues(tmpValues)
+
+        try data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            var totalWritten = 0
+            while totalWritten < rawBuf.count {
+                let written = Darwin.write(fd, base.advanced(by: totalWritten), rawBuf.count - totalWritten)
+                if written < 0 {
+                    if errno == EINTR {
+                        continue
+                    }
+                    throw posixError("write temp history file", code: errno)
+                }
+                totalWritten += written
+            }
+        }
+
+        if Darwin.fsync(fd) != 0 {
+            throw posixError("fsync temp history file", code: errno)
+        }
+        if Darwin.close(fd) != 0 {
+            fdOpen = false
+            throw posixError("close temp history file", code: errno)
+        }
+        fdOpen = false
+
+        if Darwin.rename(tmpURL.path, targetURL.path) != 0 {
+            throw posixError("rename temp history file", code: errno)
+        }
+        cleanupTemp = false
+    }
+
+    private func posixError(_ operation: String, code: Int32) -> NSError {
+        let message = String(cString: strerror(code))
+        return NSError(
+            domain: NSPOSIXErrorDomain,
+            code: Int(code),
+            userInfo: [NSLocalizedDescriptionKey: "\(operation): \(message)"]
+        )
     }
 
     private func removeIfExistsLocked(_ targetURL: URL) throws {

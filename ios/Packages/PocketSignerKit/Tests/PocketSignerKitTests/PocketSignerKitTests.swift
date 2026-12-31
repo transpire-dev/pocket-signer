@@ -840,6 +840,97 @@ final class PocketSignerKitTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL.path))
     }
 
+    func testFileHistoryStoreRecoversFromCorruptJSONAndLeavesNoTempFiles() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ps-history-corrupt-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let store = FileHistoryStore(directoryURL: dir)
+        let t0 = Date(timeIntervalSince1970: 1_755_000_000)
+
+        // 1. Corrupt file on loadEntries recovers cleanly and deletes the corrupt file.
+        try Data("{truncated-json".utf8).write(to: store.fileURL)
+        let loaded = try store.loadEntries(now: t0, retention: .days7)
+        XCTAssertTrue(loaded.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL.path))
+
+        // 2. Corrupt file on record recovers cleanly and persists the new entry with 0600 + backup exclusion.
+        try Data("not-json-at-all!!!".utf8).write(to: store.fileURL)
+        let entry = ApprovalHistoryEntry(
+            id: "req-recovered",
+            timestamp: t0,
+            decision: .approved,
+            macName: "Studio",
+            keyLabel: "Work P-384",
+            keyFingerprint: "SHA256:fp-rec",
+            kind: "ssh_userauth",
+            title: "SSH login as gavin",
+            subtitle: "ecdsa-sha2-nistp384",
+            payloadSHA256: "abcdef0123456789",
+            highRisk: false,
+            certValidBefore: nil
+        )
+        let recorded = try store.record(entry, now: t0, retention: .days7)
+        XCTAssertEqual(recorded, [entry])
+
+        let reloaded = try store.loadEntries(now: t0, retention: .days7)
+        XCTAssertEqual(reloaded, [entry])
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: store.fileURL.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        let dirAttrs = try FileManager.default.attributesOfItem(atPath: dir.path)
+        XCTAssertEqual((dirAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+        let fileValues = try store.fileURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(fileValues.isExcludedFromBackup, true)
+
+        // Verify no leftover temp files in directory.
+        let contents = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        XCTAssertEqual(contents, [store.fileURL.lastPathComponent])
+    }
+
+    @MainActor
+    func testAppStateSurfacesHistoryIOErrorsInsteadOfSwallowing() async throws {
+        let bridge = InMemoryCoreBridge()
+        let vault = InMemoryKeyVault()
+        let backendStore = InMemoryKeyBackendStore()
+        let signer = SwiftNativeSigner(preferSecureEnclave: false)
+        let failingStore = FailingHistoryStore()
+        let state = AppState(
+            core: bridge,
+            vault: vault,
+            backendStore: backendStore,
+            nativeSigner: signer,
+            historyStore: failingStore
+        )
+
+        // bootstrap() must surface history load I/O error via lastError.
+        await state.bootstrap()
+        XCTAssertNotNil(state.lastError)
+
+        await state.generateKey(algorithm: .p384, label: "Primary P-384")
+        let key = try XCTUnwrap(state.keys.first)
+        await state.pair(
+            uriString: "pocketsigner://pair?v=1&addr=nodekey:mac1&token=\(validToken)&name=Studio",
+            deviceName: "iPhone"
+        )
+        let pending = makePending(
+            reqID: "req-io-err",
+            key: key,
+            kind: "ssh_userauth",
+            title: "SSH login as gavin",
+            highRisk: false
+        )
+        await bridge.setPending([pending])
+        await state.refreshPending(waitSeconds: 0)
+        XCTAssertNotNil(state.lastError, "refreshPending must surface history load I/O error")
+
+        // approve() must surface history write I/O error instead of silently swallowing it.
+        await state.approve(pending: pending)
+        XCTAssertTrue(state.pendingRequests.isEmpty, "Approval itself still completes")
+        XCTAssertNotNil(state.lastError, "approve must surface history record I/O error")
+    }
+
     func testCertValidBeforeExtractionForBothFieldFormats() {
         let summaryValidBefore = PayloadSummary(
             kind: "ssh_certificate",
@@ -1151,6 +1242,32 @@ final class MutableClock: @unchecked Sendable {
         _now = _now.addingTimeInterval(seconds)
         lock.unlock()
     }
+}
+
+final class FailingHistoryStore: HistoryStoreProtocol, @unchecked Sendable {
+    private let ioError = NSError(
+        domain: NSPOSIXErrorDomain,
+        code: Int(EACCES),
+        userInfo: [NSLocalizedDescriptionKey: "Simulated disk I/O permission error"]
+    )
+
+    func loadEntries(now: Date, retention: HistoryRetention) throws -> [ApprovalHistoryEntry] {
+        throw ioError
+    }
+
+    func record(_ entry: ApprovalHistoryEntry, now: Date, retention: HistoryRetention) throws -> [ApprovalHistoryEntry] {
+        throw ioError
+    }
+
+    func clear() throws {
+        throw ioError
+    }
+
+    func loadRetention() -> HistoryRetention {
+        .days7
+    }
+
+    func saveRetention(_ retention: HistoryRetention) {}
 }
 
 actor SpyKeyVault: KeyVaultProtocol {

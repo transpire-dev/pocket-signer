@@ -11,7 +11,7 @@ public final class AppState {
     public var selectedMacID: String?
     public var pendingRequests: [PendingView] = []
     public private(set) var history: [ApprovalHistoryEntry] = []
-    public var historyRetention: HistoryRetention
+    public private(set) var historyRetention: HistoryRetention
     public var highlightedRequestID: String?
     public var pendingPairingURI: PairingURI?
     public var selectedTab: AppTab = .approve
@@ -72,8 +72,8 @@ public final class AppState {
             if selectedMacID == nil || !macs.contains(where: { $0.id == selectedMacID }) {
                 selectedMacID = macs.first?.id
             }
-            reloadHistory()
             lastError = nil
+            reloadHistory()
         } catch {
             lastError = error.localizedDescription
         }
@@ -107,8 +107,10 @@ public final class AppState {
     }
 
     private func reloadHistory() {
-        if let loaded = try? historyStore.loadEntries(now: now(), retention: historyRetention) {
-            history = loaded
+        do {
+            history = try historyStore.loadEntries(now: now(), retention: historyRetention)
+        } catch {
+            lastError = "Failed to load approval history: \(error.localizedDescription)"
         }
     }
 
@@ -121,8 +123,10 @@ public final class AppState {
             keyLabel: keyLabel,
             timestamp: now()
         )
-        if let updated = try? historyStore.record(entry, now: now(), retention: historyRetention) {
-            history = updated
+        do {
+            history = try historyStore.record(entry, now: now(), retention: historyRetention)
+        } catch {
+            lastError = "Failed to save approval history: \(error.localizedDescription)"
         }
     }
 
@@ -309,10 +313,10 @@ public final class AppState {
     }
 
     public func refreshPending(waitSeconds: Int = 0) async {
-        reloadHistory()
         guard let targetID = selectedMac?.id else {
             pendingRequests = []
             pendingMacIDs = [:]
+            reloadHistory()
             return
         }
         isBusy = true
@@ -324,6 +328,7 @@ public final class AppState {
             pendingRequests = polled
             updatePendingMacIDs(for: targetID, items: polled)
             lastError = nil
+            reloadHistory()
         } catch {
             lastError = error.localizedDescription
         }
@@ -413,9 +418,9 @@ public final class AppState {
                 highlightedRequestID = nil
             }
             let effectiveKeyLabel = localKey.label.isEmpty ? (pending.keyLabel ?? localKey.algorithm) : localKey.label
-            recordHistory(pending: pending, decision: .approved, macID: macID, keyLabel: effectiveKeyLabel)
             statusMessage = "Approved '\(pending.summary.title)'."
             lastError = nil
+            recordHistory(pending: pending, decision: .approved, macID: macID, keyLabel: effectiveKeyLabel)
         } catch {
             lastError = error.localizedDescription
         }
@@ -441,9 +446,9 @@ public final class AppState {
             let effectiveKeyLabel = (localLabel?.isEmpty == false ? localLabel : nil)
                 ?? (pending.keyLabel?.isEmpty == false ? pending.keyLabel : nil)
                 ?? pending.challenge.algorithm
-            recordHistory(pending: pending, decision: .rejected, macID: macID, keyLabel: effectiveKeyLabel)
             statusMessage = "Rejected request."
             lastError = nil
+            recordHistory(pending: pending, decision: .rejected, macID: macID, keyLabel: effectiveKeyLabel)
         } catch {
             lastError = error.localizedDescription
         }
