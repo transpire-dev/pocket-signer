@@ -287,6 +287,48 @@ final class PocketSignerKitTests: XCTestCase {
         XCTAssertEqual(secret, Data(repeating: 0, count: 6))
     }
 
+    func testSwiftKeyMaterialZeroizeClearsSecretBuffersInPlace() throws {
+        // Use buffers larger than Swift Data's 14-byte inline storage so they are heap-backed
+        // and we can verify the exact backing allocation is zeroed without CoW copying.
+        var material = SwiftKeyMaterial(
+            algorithm: .mldsa87P384,
+            backend: .keychainDeviceOnly,
+            ecdsaRawPrivateKey: Data(repeating: 0xA5, count: 48),
+            mldsa87SoftwareSeed: Data(repeating: 0x5A, count: 32)
+        )
+
+        let rawAddressBefore = material.ecdsaRawPrivateKey?.withUnsafeBytes { $0.baseAddress }
+        let seedAddressBefore = material.mldsa87SoftwareSeed?.withUnsafeBytes { $0.baseAddress }
+        XCTAssertNotNil(rawAddressBefore)
+        XCTAssertNotNil(seedAddressBefore)
+
+        material.zeroize()
+
+        let rawAfter = try XCTUnwrap(material.ecdsaRawPrivateKey)
+        let seedAfter = try XCTUnwrap(material.mldsa87SoftwareSeed)
+        XCTAssertEqual(rawAfter, Data(repeating: 0, count: 48))
+        XCTAssertEqual(seedAfter, Data(repeating: 0, count: 32))
+
+        // Confirm zeroize mutated the original backing storage in-place (no copy-on-write reallocation).
+        let rawAddressAfter = rawAfter.withUnsafeBytes { $0.baseAddress }
+        let seedAddressAfter = seedAfter.withUnsafeBytes { $0.baseAddress }
+        XCTAssertEqual(rawAddressAfter, rawAddressBefore)
+        XCTAssertEqual(seedAddressAfter, seedAddressBefore)
+    }
+
+    func testGeneratedSwiftKeySealedMaterialZeroizesInPlace() throws {
+        let signer = SwiftNativeSigner(preferSecureEnclave: false)
+        var generated = try signer.generateKey(algorithm: .p384, label: "Zeroize Test")
+        let addrBefore = generated.sealedMaterial.withUnsafeBytes { $0.baseAddress }
+        XCTAssertTrue(generated.sealedMaterial.contains(where: { $0 != 0 }))
+
+        zeroize(&generated.sealedMaterial)
+
+        XCTAssertTrue(generated.sealedMaterial.allSatisfy { $0 == 0 })
+        let addrAfter = generated.sealedMaterial.withUnsafeBytes { $0.baseAddress }
+        XCTAssertEqual(addrAfter, addrBefore)
+    }
+
     // MARK: - Real CryptoKit Native Signing (P-384, P-521, ML-DSA-87 + P-384)
 
     func testSwiftNativeSignerRealP384SignAndVerify() throws {

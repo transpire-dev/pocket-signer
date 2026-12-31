@@ -3,13 +3,19 @@ import PocketSignerCore
 import PocketSignerKit
 
 /// Live `PocketSignerCoreProtocol` backed by the static Go `PocketSignerCore.xcframework`.
-/// Runs CGo calls on a background dispatch queue, always frees C strings with `ps_free_string`,
-/// and wipes transient private envelope buffers immediately after `ps_approve_with_key`.
+/// Runs CGo calls on a concurrent background dispatch queue (`mobile/bridge.go` and `signer.Engine`
+/// are internally mutex-protected; `initialize` runs with a `.barrier` flag so long-poll requests
+/// never head-of-line block approvals, rejections, or key syncs), always frees C strings with
+/// `ps_free_string`, and wipes transient private envelope buffers immediately after `ps_approve_with_key`.
 final class XCFrameworkBridge: PocketSignerCoreProtocol, @unchecked Sendable {
-    private let queue = DispatchQueue(label: "org.pocketsigner.cbridge", qos: .userInitiated)
+    private let queue = DispatchQueue(
+        label: "org.pocketsigner.cbridge",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
 
     func initialize(stateDir: String, derpMapURL: String?) async throws {
-        try await runIntCall { errOut in
+        try await runIntCall(barrier: true) { errOut in
             stateDir.withCString { dirPtr in
                 if let derpMapURL, !derpMapURL.isEmpty {
                     return derpMapURL.withCString { urlPtr in
@@ -219,10 +225,11 @@ final class XCFrameworkBridge: PocketSignerCoreProtocol, @unchecked Sendable {
     // MARK: - C ABI Helpers
 
     private func runIntCall(
+        barrier: Bool = false,
         _ body: @escaping @Sendable (UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> Int32
     ) async throws {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async {
+            queue.async(flags: barrier ? .barrier : []) {
                 var errPtr: UnsafeMutablePointer<CChar>?
                 defer {
                     if let errPtr {

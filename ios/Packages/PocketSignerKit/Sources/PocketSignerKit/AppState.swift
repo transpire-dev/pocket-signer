@@ -80,15 +80,14 @@ public final class AppState {
 
         do {
             if algorithm.isSwiftNative {
-                let generated = try nativeSigner.generateKey(algorithm: algorithm, label: trimmedLabel)
-                var material = generated.sealedMaterial
-                defer { zeroize(&material) }
+                var generated = try nativeSigner.generateKey(algorithm: algorithm, label: trimmedLabel)
+                defer { zeroize(&generated.sealedMaterial) }
 
                 let info = try await core.registerRawPublicKey(generated.registerRequest)
                 do {
-                    try await vault.storeSecret(keyID: info.id, data: material)
+                    try await vault.storeSecret(keyID: info.id, data: generated.sealedMaterial)
                 } catch {
-                    nativeSigner.deleteAssociatedHardwareKeys(storedMaterial: material)
+                    nativeSigner.deleteAssociatedHardwareKeys(storedMaterial: generated.sealedMaterial)
                     try? await core.deleteKeyMetadata(keyID: info.id)
                     throw error
                 }
@@ -132,14 +131,12 @@ public final class AppState {
 
         do {
             // Best-effort removal of any associated Secure Enclave SecKey handle before removing the vault item.
-            if let existing = try? await vault.loadSecret(
+            let signer = self.nativeSigner
+            try? await vault.withZeroizedSecret(
                 keyID: key.id,
-                prompt: "Authenticate to delete key \(key.label)",
-                authContext: nil
-            ) {
-                var copy = existing
-                nativeSigner.deleteAssociatedHardwareKeys(storedMaterial: copy)
-                zeroize(&copy)
+                prompt: "Authenticate to delete key \(key.label)"
+            ) { storedMaterial in
+                signer.deleteAssociatedHardwareKeys(storedMaterial: storedMaterial)
             }
             try await vault.deleteSecret(keyID: key.id)
             try await core.deleteKeyMetadata(keyID: key.id)

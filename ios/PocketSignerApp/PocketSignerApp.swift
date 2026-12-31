@@ -127,6 +127,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 struct PocketSignerApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var appState: AppState
+    @State private var bootstrapTask: Task<Void, Never>?
     private let bridge: XCFrameworkBridge
 
     init() {
@@ -146,15 +147,29 @@ struct PocketSignerApp: App {
         WindowGroup {
             ContentView(appState: appState)
                 .task {
+                    await ensureBootstrapped()
                     wireDelegateCallbacks()
-                    await initializeCoreAndBootstrap()
                 }
                 .onOpenURL { url in
                     Task {
+                        await ensureBootstrapped()
                         await appState.handleDeepLink(url: url)
                     }
                 }
         }
+    }
+
+    @MainActor
+    private func ensureBootstrapped() async {
+        if let existing = bootstrapTask {
+            await existing.value
+            return
+        }
+        let task = Task { @MainActor in
+            await initializeCoreAndBootstrap()
+        }
+        bootstrapTask = task
+        await task.value
     }
 
     @MainActor

@@ -186,8 +186,9 @@ public extension KeyVaultProtocol {
 }
 
 /// Production iOS Keychain vault storing device-only, Face ID / Touch ID protected items.
-/// Falls back to `.userPresence` only when biometrics are unavailable (e.g. Simulator without enrolled Face ID)
-/// while still enforcing `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly` and never syncing to iCloud.
+/// On physical devices, strictly requires `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly`
+/// with `.biometryCurrentSet` and never syncs to iCloud. Simulator-only fallback is isolated
+/// under `#if targetEnvironment(simulator)`.
 public final class IOSKeychainVault: KeyVaultProtocol, Sendable {
     public let service: String
 
@@ -200,13 +201,43 @@ public final class IOSKeychainVault: KeyVaultProtocol, Sendable {
         let deleteQuery = KeychainQueryBuilder.deleteGenericPasswordQuery(service: service, account: keyID)
         SecItemDelete(deleteQuery as CFDictionary)
 
-        let accessControl: SecAccessControl
-        do {
-            accessControl = try KeychainQueryBuilder.makeBiometricAccessControl(flags: .biometryCurrentSet)
-        } catch {
-            accessControl = try KeychainQueryBuilder.makeBiometricAccessControl(flags: .userPresence)
+        #if targetEnvironment(simulator)
+        if let accessControl = try? KeychainQueryBuilder.makeBiometricAccessControl(flags: .biometryCurrentSet) {
+            let addQuery = KeychainQueryBuilder.storeGenericPasswordQuery(
+                service: service,
+                account: keyID,
+                data: data,
+                accessControl: accessControl
+            )
+            if SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess {
+                return
+            }
         }
-
+        // Simulator environments without biometric enrollment or passcode fall back to
+        // non-synchronizable device-only storage on Simulator only.
+        let simQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: keyID,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+        ]
+        if SecItemAdd(simQuery as CFDictionary, nil) == errSecSuccess {
+            return
+        }
+        let simNoPasscodeQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: keyID,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let finalStatus = SecItemAdd(simNoPasscodeQuery as CFDictionary, nil)
+        guard finalStatus == errSecSuccess else {
+            throw KeyVaultError.keychainFailure(finalStatus, "store")
+        }
+        #else
+        let accessControl = try KeychainQueryBuilder.makeBiometricAccessControl(flags: .biometryCurrentSet)
         let addQuery = KeychainQueryBuilder.storeGenericPasswordQuery(
             service: service,
             account: keyID,
@@ -214,39 +245,10 @@ public final class IOSKeychainVault: KeyVaultProtocol, Sendable {
             accessControl: accessControl
         )
         let status = SecItemAdd(addQuery as CFDictionary, nil)
-        if status == errSecAuthFailed || status == errSecParam {
-            // Simulator environments without biometric enrollment may reject .biometryCurrentSet;
-            // fall back to passcode-protected device-only storage on Simulator only.
-            #if targetEnvironment(simulator)
-            let simQuery: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: keyID,
-                kSecValueData as String: data,
-                kSecAttrAccessible as String: kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
-            ]
-            let simStatus = SecItemAdd(simQuery as CFDictionary, nil)
-            if simStatus == errSecSuccess {
-                return
-            }
-            // If simulator has no passcode set, fall back to AfterFirstUnlockThisDeviceOnly (still device-only, never synced).
-            let simNoPasscodeQuery: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: keyID,
-                kSecValueData as String: data,
-                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            ]
-            let finalStatus = SecItemAdd(simNoPasscodeQuery as CFDictionary, nil)
-            guard finalStatus == errSecSuccess else {
-                throw KeyVaultError.keychainFailure(finalStatus, "store")
-            }
-            return
-            #endif
-        }
         guard status == errSecSuccess else {
             throw KeyVaultError.keychainFailure(status, "store")
         }
+        #endif
     }
 
     public func loadSecret(keyID: String, prompt: String, authContext: AuthContextHandle?) async throws -> Data {
@@ -374,9 +376,9 @@ struct SwiftKeyMaterial: Codable, Sendable {
     let algorithm: KeyAlgorithm
     let backend: KeyStorageBackend
     let ecdsaSETag: Data?
-    let ecdsaRawPrivateKey: Data?
+    var ecdsaRawPrivateKey: Data?
     let mldsa87SEDataRepresentation: Data?
-    let mldsa87SoftwareSeed: Data?
+    var mldsa87SoftwareSeed: Data?
 
     init(
         algorithm: KeyAlgorithm,
@@ -394,12 +396,27 @@ struct SwiftKeyMaterial: Codable, Sendable {
         self.mldsa87SEDataRepresentation = mldsa87SEDataRepresentation
         self.mldsa87SoftwareSeed = mldsa87SoftwareSeed
     }
+
+    /// Zeroizes software private key buffers in-place without triggering Data copy-on-write aliasing.
+    mutating func zeroize() {
+        if var raw = ecdsaRawPrivateKey {
+            // Release the struct's reference before mutating so `raw` is uniquely owned.
+            ecdsaRawPrivateKey = nil
+            PocketSignerKit.zeroize(&raw)
+            ecdsaRawPrivateKey = raw
+        }
+        if var seed = mldsa87SoftwareSeed {
+            mldsa87SoftwareSeed = nil
+            PocketSignerKit.zeroize(&seed)
+            mldsa87SoftwareSeed = seed
+        }
+    }
 }
 
 public struct GeneratedSwiftKey: Sendable {
     public let registerRequest: RegisterRawKeyRequest
     public let backend: KeyStorageBackend
-    public let sealedMaterial: Data
+    public var sealedMaterial: Data
 
     public init(
         registerRequest: RegisterRawKeyRequest,
@@ -439,7 +456,9 @@ public struct SwiftNativeSigner: Sendable {
         storedMaterial: Data,
         authContext: AuthContextHandle?
     ) throws -> SwiftSignatureSubmission {
-        let material = try JSONDecoder().decode(SwiftKeyMaterial.self, from: storedMaterial)
+        var material = try JSONDecoder().decode(SwiftKeyMaterial.self, from: storedMaterial)
+        defer { material.zeroize() }
+
         guard material.algorithm.rawValue == prep.algorithm else {
             throw KeyVaultError.invalidKeyMaterial(
                 "Stored key algorithm \(material.algorithm.rawValue) does not match challenge \(prep.algorithm)"
@@ -453,10 +472,9 @@ public struct SwiftNativeSigner: Sendable {
 
         case .p521:
             let toSign = try prep.toSignData()
-            guard var rawKey = material.ecdsaRawPrivateKey else {
+            guard let rawKey = material.ecdsaRawPrivateKey else {
                 throw KeyVaultError.invalidKeyMaterial("Missing P-521 private key bytes")
             }
-            defer { zeroize(&rawKey) }
             let priv = try P521.Signing.PrivateKey(rawRepresentation: rawKey)
             let sig = try priv.signature(for: toSign)
             return SwiftSignatureSubmission(ecdsaRawRSB64: sig.rawRepresentation.base64EncodedString())
@@ -488,8 +506,11 @@ public struct SwiftNativeSigner: Sendable {
     }
 
     public func deleteAssociatedHardwareKeys(storedMaterial: Data) {
-        guard let material = try? JSONDecoder().decode(SwiftKeyMaterial.self, from: storedMaterial),
-              let tag = material.ecdsaSETag else {
+        guard var material = try? JSONDecoder().decode(SwiftKeyMaterial.self, from: storedMaterial) else {
+            return
+        }
+        defer { material.zeroize() }
+        guard let tag = material.ecdsaSETag else {
             return
         }
         let query = KeychainQueryBuilder.deleteSecureEnclaveKeyQuery(applicationTag: tag)
@@ -516,14 +537,13 @@ public struct SwiftNativeSigner: Sendable {
         }
 
         let priv = P384.Signing.PrivateKey()
-        var raw = priv.rawRepresentation
-        defer { zeroize(&raw) }
         let sec1 = priv.publicKey.x963Representation
-        let material = SwiftKeyMaterial(
+        var material = SwiftKeyMaterial(
             algorithm: .p384,
             backend: .keychainDeviceOnly,
-            ecdsaRawPrivateKey: raw
+            ecdsaRawPrivateKey: priv.rawRepresentation
         )
+        defer { material.zeroize() }
         let encoded = try JSONEncoder().encode(material)
         let req = RegisterRawKeyRequest(
             algorithm: KeyAlgorithm.p384.rawValue,
@@ -535,14 +555,13 @@ public struct SwiftNativeSigner: Sendable {
 
     private func generateP521(label: String) throws -> GeneratedSwiftKey {
         let priv = P521.Signing.PrivateKey()
-        var raw = priv.rawRepresentation
-        defer { zeroize(&raw) }
         let sec1 = priv.publicKey.x963Representation
-        let material = SwiftKeyMaterial(
+        var material = SwiftKeyMaterial(
             algorithm: .p521,
             backend: .keychainDeviceOnly,
-            ecdsaRawPrivateKey: raw
+            ecdsaRawPrivateKey: priv.rawRepresentation
         )
+        defer { material.zeroize() }
         let encoded = try JSONEncoder().encode(material)
         let req = RegisterRawKeyRequest(
             algorithm: KeyAlgorithm.p521.rawValue,
@@ -594,7 +613,9 @@ public struct SwiftNativeSigner: Sendable {
             ? .secureEnclave
             : .keychainDeviceOnly
 
-        let material = SwiftKeyMaterial(
+        // Transfer ownership into `material` and drop local references so `material.zeroize()`
+        // overwrites the exact backing buffers in-place without copy-on-write aliasing.
+        var material = SwiftKeyMaterial(
             algorithm: .mldsa87P384,
             backend: backend,
             ecdsaSETag: ecdsaSETag,
@@ -602,10 +623,10 @@ public struct SwiftNativeSigner: Sendable {
             mldsa87SEDataRepresentation: mldsaSEData,
             mldsa87SoftwareSeed: mldsaSoftSeed
         )
-        defer {
-            if var s = mldsaSoftSeed { zeroize(&s) }
-            if var r = ecdsaSoftRaw { zeroize(&r) }
-        }
+        ecdsaSoftRaw = nil
+        mldsaSoftSeed = nil
+        defer { material.zeroize() }
+
         let encoded = try JSONEncoder().encode(material)
         let req = RegisterRawKeyRequest(
             algorithm: KeyAlgorithm.mldsa87P384.rawValue,
@@ -671,10 +692,9 @@ public struct SwiftNativeSigner: Sendable {
             return SwiftSignatureSubmission(ecdsaDERB64: derSig.base64EncodedString())
         }
 
-        guard var rawKey = material.ecdsaRawPrivateKey else {
+        guard let rawKey = material.ecdsaRawPrivateKey else {
             throw KeyVaultError.invalidKeyMaterial("Missing P-384 private key material")
         }
-        defer { zeroize(&rawKey) }
         let priv = try P384.Signing.PrivateKey(rawRepresentation: rawKey)
         let sig = try priv.signature(for: data)
         return SwiftSignatureSubmission(ecdsaRawRSB64: sig.rawRepresentation.base64EncodedString())
@@ -698,10 +718,9 @@ public struct SwiftNativeSigner: Sendable {
             )
             return try sePriv.signature(for: mPrime, context: context)
         }
-        guard var seed = material.mldsa87SoftwareSeed else {
+        guard let seed = material.mldsa87SoftwareSeed else {
             throw KeyVaultError.invalidKeyMaterial("Missing ML-DSA-87 private key material")
         }
-        defer { zeroize(&seed) }
         let priv = try MLDSA87.PrivateKey(seedRepresentation: seed, publicKey: nil)
         return try priv.signature(for: mPrime, context: context)
     }
