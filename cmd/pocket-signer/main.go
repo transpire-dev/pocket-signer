@@ -133,8 +133,8 @@ func resolveControlSocket(configDir, override string) (string, error) {
 }
 
 // resolveAgentSocket returns override if set, then the daemon config's
-// socket_path (if config.json exists), then SSH_AUTH_SOCK, else
-// <configDir>/agent.sock.
+// socket_path (if config.json exists), then <configDir>/agent.sock (if it
+// exists), then SSH_AUTH_SOCK, else <configDir>/agent.sock.
 func resolveAgentSocket(configDir, override string) (string, error) {
 	if override != "" {
 		return override, nil
@@ -153,10 +153,16 @@ func resolveAgentSocket(configDir, override string) (string, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("stat %s: %w", cfgPath, err)
 	}
+	localSock := filepath.Join(configDir, "agent.sock")
+	if _, err := os.Stat(localSock); err == nil {
+		return localSock, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("stat %s: %w", localSock, err)
+	}
 	if env := strings.TrimSpace(os.Getenv("SSH_AUTH_SOCK")); env != "" {
 		return env, nil
 	}
-	return filepath.Join(configDir, "agent.sock"), nil
+	return localSock, nil
 }
 
 func isControlUnavailable(err error) bool {

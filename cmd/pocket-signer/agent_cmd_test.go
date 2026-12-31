@@ -60,3 +60,30 @@ func TestDeriveMacIDPersistentAcrossServerKeyReloads(t *testing.T) {
 		t.Fatalf("distinct server keys collided on MacID %q", macID1)
 	}
 }
+
+func TestResolveAgentSocketPrefersLocalSocketOverAmbientEnv(t *testing.T) {
+	dir := t.TempDir()
+	localSock := filepath.Join(dir, "agent.sock")
+	if err := os.WriteFile(localSock, nil, 0o600); err != nil {
+		t.Fatalf("create placeholder agent.sock: %v", err)
+	}
+	t.Setenv("SSH_AUTH_SOCK", "/tmp/secretive-ambient.sock")
+
+	got, err := resolveAgentSocket(dir, "")
+	if err != nil {
+		t.Fatalf("resolveAgentSocket: %v", err)
+	}
+	if got != localSock {
+		t.Fatalf("resolveAgentSocket = %q, want local %q (not ambient SSH_AUTH_SOCK)", got, localSock)
+	}
+
+	// Without local agent.sock or config.json, ambient SSH_AUTH_SOCK is still used.
+	emptyDir := t.TempDir()
+	gotEnv, err := resolveAgentSocket(emptyDir, "")
+	if err != nil {
+		t.Fatalf("resolveAgentSocket(emptyDir): %v", err)
+	}
+	if gotEnv != "/tmp/secretive-ambient.sock" {
+		t.Fatalf("resolveAgentSocket(emptyDir) = %q, want ambient SSH_AUTH_SOCK", gotEnv)
+	}
+}
