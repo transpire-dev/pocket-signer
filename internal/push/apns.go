@@ -19,6 +19,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"pocketsigner.org/internal/state"
@@ -29,6 +30,7 @@ const (
 	apnsSandboxBaseURL = "https://api.sandbox.push.apple.com"
 	// Apple requires provider tokens to be refreshed within 60 minutes.
 	apnsJWTRefreshInterval = 45 * time.Minute
+	maxAPNsKeyBytes        = 64 * 1024
 )
 
 // APNsNotifier delivers dumb wake-up alerts directly via Apple Push Notification service
@@ -107,9 +109,30 @@ func NewAPNs(cfg state.APNsConfig, deviceToken string, client *http.Client) (Not
 }
 
 func loadAPNsPrivateKey(path string) (*ecdsa.PrivateKey, error) {
-	pemData, err := os.ReadFile(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fmt.Errorf("push: open APNs key %s: %w", path, err)
+	}
+	defer f.Close()
+
+	// Stat the open descriptor to avoid a TOCTOU race between permission check and read.
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("push: stat APNs key %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("push: APNs key %s is not a regular file", path)
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		return nil, fmt.Errorf("push: %w: %04o on %s (want 0600)", state.ErrInsecurePermissions, perm, path)
+	}
+
+	pemData, err := io.ReadAll(io.LimitReader(f, maxAPNsKeyBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("push: read APNs key %s: %w", path, err)
+	}
+	if len(pemData) > maxAPNsKeyBytes {
+		return nil, fmt.Errorf("push: APNs key %s exceeds %d bytes", path, maxAPNsKeyBytes)
 	}
 	block, _ := pem.Decode(pemData)
 	if block == nil {

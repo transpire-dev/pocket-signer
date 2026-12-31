@@ -358,6 +358,30 @@ func TestAPNsValidationAndRejection(t *testing.T) {
 		t.Fatal("NewAPNs accepted empty device token")
 	}
 
+	// Reject 0644 .p8 key file.
+	looseKeyPath, _ := generateTestP8Key(t)
+	if err := os.Chmod(looseKeyPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	looseCfg := cfg
+	looseCfg.KeyPath = looseKeyPath
+	if _, err := NewAPNs(looseCfg, "tok", nil); err == nil {
+		t.Fatal("NewAPNs accepted 0644 .p8 key file, want error")
+	} else if !strings.Contains(err.Error(), "0644") {
+		t.Fatalf("expected error mentioning 0644 permissions, got %v", err)
+	}
+
+	// Reject symlinked .p8 key file.
+	linkPath := filepath.Join(t.TempDir(), "link.p8")
+	if err := os.Symlink(keyPath, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	linkCfg := cfg
+	linkCfg.KeyPath = linkPath
+	if _, err := NewAPNs(linkCfg, "tok", nil); err == nil {
+		t.Fatal("NewAPNs accepted symlinked .p8 key file, want error")
+	}
+
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"reason":"BadDeviceToken"}`))
