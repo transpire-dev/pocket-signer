@@ -83,7 +83,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Honest Security Model") {
+                Section("Security Model") {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Secure Enclave vs Device-Only Keychain")
                             .font(.subheadline.weight(.semibold))

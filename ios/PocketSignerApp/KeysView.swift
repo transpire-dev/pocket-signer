@@ -205,7 +205,7 @@ private struct NewKeySheet: View {
                 } header: {
                     Text("Primary (Secure Enclave Preferred)")
                 } footer: {
-                    Text("On iOS 26+ hardware, ML-DSA-87 + P-384 and P-384 use Secure Enclave when available. On Simulator or older devices, Pocket Signer falls back to device-only biometric Keychain and badges keys honestly.")
+                    Text("On iOS 26+ hardware, ML-DSA-87 + P-384 and P-384 use Secure Enclave when available. On Simulator or older devices, Pocket Signer falls back to device-only biometric Keychain and labels each key with its actual storage backend.")
                 }
 
                 Section {

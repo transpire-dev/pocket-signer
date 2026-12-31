@@ -8,12 +8,12 @@ Long-lived SSH private keys stay off your development machine (macOS or Linux) a
 
 | Algorithm | Wire Name | Role | iOS Private Key Storage | Signing Engine |
 | :--- | :--- | :--- | :--- | :--- |
-| **ML-DSA-87 + P-384** (OpenSSH 10.7) | `ssh-mldsa87-p384` | **Primary (Post-Quantum Hybrid)** | **Secure Enclave** on iOS 26+ hardware (`SecureEnclave.MLDSA87` + SE P-384 when supported); honest fallback to `Keychain (Device-Only)` | Swift-native (private keys never enter Go) |
-| **NIST P-384** | `ecdsa-sha2-nistp384` | **Primary (Broad OpenSSH)** | **Secure Enclave** when supported; honest fallback to `Keychain (Device-Only)` | Swift-native (private keys never enter Go) |
+| **ML-DSA-87 + P-384** (OpenSSH 10.7) | `ssh-mldsa87-p384` | **Primary (Post-Quantum Hybrid)** | **Secure Enclave** on iOS 26+ hardware (`SecureEnclave.MLDSA87` + SE P-384 when supported); falls back to `Keychain (Device-Only)` | Swift-native (private keys never enter Go) |
+| **NIST P-384** | `ecdsa-sha2-nistp384` | **Primary (Broad OpenSSH)** | **Secure Enclave** when supported; falls back to `Keychain (Device-Only)` | Swift-native (private keys never enter Go) |
 | **NIST P-521** | `ecdsa-sha2-nistp521` | Compatibility | `Keychain (Device-Only)` (biometric) | Swift-native (`CryptoKit.P521`) |
 | **ML-DSA-44 + Ed25519** (OpenSSH 10.6) | `ssh-mldsa44-ed25519` | Compatibility | `Keychain (Device-Only)` (biometric) | Go core (`ps_approve_with_key`, zeroed immediately after call) |
 
-Every key in the iOS app displays an honest badge (**Secure Enclave** vs **Keychain (Device-Only)**) reflecting where its private key actually resides.
+Every key in the iOS app displays a badge (**Secure Enclave** vs **Keychain (Device-Only)**) reflecting where its private key actually resides.
 
 ## Quickstart
 
@@ -151,7 +151,7 @@ Configure per-device push mode on your host:
 ./bin/pocket-signer push test <device-id>
 ```
 
-## Honest Security Model
+## Security Model
 
 - **Secure Enclave vs. Device-Only Keychain:**
   - On iOS 26+ hardware supporting Secure Enclave ML-DSA-87 and SE P-384, `ssh-mldsa87-p384` and `ecdsa-sha2-nistp384` private keys stay inside hardware (`Secure Enclave` badge) and never cross into Go or app RAM.

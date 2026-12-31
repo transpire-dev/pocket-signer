@@ -309,7 +309,7 @@ public actor InMemoryKeyVault: KeyVaultProtocol {
 }
 
 /// Persists non-secret KeyStorageBackend badges (`secure_enclave` vs `keychain_device_only`)
-/// so the Keys tab can display honest hardware badges without triggering Face ID.
+/// so the Keys tab can display accurate hardware badges without triggering Face ID.
 public protocol KeyBackendStoreProtocol: Sendable {
     func loadAll() async -> [String: KeyStorageBackend]
     func setBackend(_ backend: KeyStorageBackend, for keyID: String) async
