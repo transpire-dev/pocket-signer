@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"net"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	sshagent "golang.org/x/crypto/ssh/agent"
 	"tailscale.com/types/key"
 
 	"pocketsigner.org/internal/agent"
@@ -575,5 +579,354 @@ func TestControlStartupWithOnlyRevokedDevicesSkipsSigningListener(t *testing.T) 
 	}
 	if st.SigningActive || st.ActiveDeviceCount != 0 || st.TotalDeviceCount != 1 {
 		t.Fatalf("unexpected status: %+v", st)
+	}
+}
+
+func TestControlRevokeUnblocksActive30sLongPoll(t *testing.T) {
+	p1Priv := key.NewNode()
+	p2Priv := key.NewNode()
+	kp1 := mustGenKey(t, crypto.AlgoP384)
+	kp2 := mustGenKey(t, crypto.AlgoEd25519)
+
+	dev1 := makeDevice("dev-1", "iPhone 1", p1Priv.Public(), protocol.PublicKeyInfo{
+		ID: "k1", Label: "k1", Algorithm: kp1.Algorithm, PublicKeyBlob: kp1.PublicBlob, Fingerprint: kp1.Fingerprint,
+	})
+	dev2 := makeDevice("dev-2", "iPhone 2", p2Priv.Public(), protocol.PublicKeyInfo{
+		ID: "k2", Label: "k2", Algorithm: kp2.Algorithm, PublicKeyBlob: kp2.PublicBlob, Fingerprint: kp2.Fingerprint,
+	})
+	h := newTestHarness(t, []state.Device{dev1, dev2}, 5*time.Second, nil)
+
+	conn1, err := h.memNet.Dialer(p1Priv).Dial(context.Background(), h.daemon.SigningAddr(), protocol.SigningPort)
+	if err != nil {
+		t.Fatalf("dev-1 dial: %v", err)
+	}
+	defer conn1.Close()
+
+	pollSent := make(chan struct{})
+	pollDone := make(chan error, 1)
+	go func() {
+		if err := protocol.WriteFrame(conn1, protocol.PollPendingRequest{
+			V:           protocol.Version,
+			Type:        protocol.TypePollPendingRequest,
+			WaitSeconds: 30,
+		}); err != nil {
+			pollDone <- err
+			return
+		}
+		close(pollSent)
+		var resp protocol.PollPendingResponse
+		pollDone <- protocol.ReadFrame(conn1, &resp)
+	}()
+
+	<-pollSent
+	// Allow handleSigningConn to enter Broker.Poll(connCtx, ..., 30s).
+	time.Sleep(40 * time.Millisecond)
+
+	ctrl := agent.NewControlClient(h.daemon.ControlSocketPath())
+	start := time.Now()
+	if err := ctrl.RevokeDevice("dev-1"); err != nil {
+		t.Fatalf("RevokeDevice(dev-1): %v", err)
+	}
+
+	select {
+	case err := <-pollDone:
+		if err == nil {
+			t.Fatal("expected active 30s long-poll to fail/close when device is revoked")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("revoking device did not unblock active 30s long-poll within 1s")
+	}
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("revoking device took %v to unblock long-poll, want < 1s", elapsed)
+	}
+}
+
+func TestControlPairingClaimStopsTimeoutExpiry(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "ps-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	store, err := state.Open(dir)
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	memNet := transport.NewMemNetwork()
+	inListenSigning := make(chan struct{})
+	releaseListenSigning := make(chan struct{})
+
+	d, err := agent.NewDaemon(agent.DaemonConfig{
+		Store: store,
+		ListenSigning: func(_ context.Context, allowed []key.NodePublic, onConn func(*transport.PeerConn)) (transport.Listener, error) {
+			close(inListenSigning)
+			<-releaseListenSigning
+			return memNet.Listen(allowed, onConn)
+		},
+		ListenPairing: func(_ context.Context, onConn func(*transport.PeerConn)) (transport.Listener, error) {
+			return memNet.ListenPairing(onConn)
+		},
+		MacName: "Test-Mac",
+	})
+	if err != nil {
+		t.Fatalf("NewDaemon: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := d.Start(ctx); err != nil {
+		cancel()
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = d.Close()
+	})
+
+	ctrl := agent.NewControlClient(d.ControlSocketPath())
+	sess, err := ctrl.StartPair(ctx, "Test-Mac", 60*time.Millisecond)
+	if err != nil {
+		t.Fatalf("StartPair: %v", err)
+	}
+
+	phonePriv := key.NewNode()
+	kp := mustGenKey(t, crypto.AlgoEd25519)
+	pairRespCh := make(chan protocol.PairResponse, 1)
+	go func() {
+		pairRespCh <- pairPhoneOverMem(t, memNet, phonePriv, sess.PairingURI, "dev-claim", "Claimed iPhone", []protocol.PublicKeyInfo{
+			{ID: "k1", Label: "k1", Algorithm: kp.Algorithm, PublicKeyBlob: kp.PublicBlob, Fingerprint: kp.Fingerprint},
+		})
+	}()
+
+	// Wait until handlePairingConn has claimed the session, persisted the device,
+	// and entered ListenSigning; then sleep well past the 60ms pairing timeout.
+	select {
+	case <-inListenSigning:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ListenSigning during pairing")
+	}
+	time.Sleep(120 * time.Millisecond)
+	close(releaseListenSigning)
+
+	var resp protocol.PairResponse
+	select {
+	case resp = <-pairRespCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for PairResponse")
+	}
+	if resp.SigningAddr == "" {
+		t.Fatal("expected non-empty SigningAddr in PairResponse")
+	}
+
+	dev, err := ctrl.WaitPair(ctx, sess.SessionID)
+	if err != nil {
+		t.Fatalf("WaitPair failed despite session being claimed before timeout: %v", err)
+	}
+	if dev.ID != "dev-claim" {
+		t.Fatalf("paired device ID = %q, want dev-claim", dev.ID)
+	}
+}
+
+type trackingListener struct {
+	transport.Listener
+	closed atomic.Bool
+}
+
+func (l *trackingListener) Close() error {
+	l.closed.Store(true)
+	return l.Listener.Close()
+}
+
+func TestControlStartPairRacingWithDaemonCloseDoesNotLeakListener(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "ps-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	store, err := state.Open(dir)
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	memNet := transport.NewMemNetwork()
+	inListenPairing := make(chan struct{})
+	releaseListenPairing := make(chan struct{})
+	var createdListener atomic.Pointer[trackingListener]
+
+	d, err := agent.NewDaemon(agent.DaemonConfig{
+		Store: store,
+		ListenSigning: func(_ context.Context, allowed []key.NodePublic, onConn func(*transport.PeerConn)) (transport.Listener, error) {
+			return memNet.Listen(allowed, onConn)
+		},
+		ListenPairing: func(_ context.Context, onConn func(*transport.PeerConn)) (transport.Listener, error) {
+			l, err := memNet.ListenPairing(onConn)
+			if err != nil {
+				return nil, err
+			}
+			tl := &trackingListener{Listener: l}
+			createdListener.Store(tl)
+			close(inListenPairing)
+			<-releaseListenPairing
+			return tl, nil
+		},
+		MacName: "Test-Mac",
+	})
+	if err != nil {
+		t.Fatalf("NewDaemon: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := d.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	ctrl := agent.NewControlClient(d.ControlSocketPath())
+	startPairErrCh := make(chan error, 1)
+	go func() {
+		_, err := ctrl.StartPair(context.Background(), "Test-Mac", 5*time.Second)
+		startPairErrCh <- err
+	}()
+
+	select {
+	case <-inListenPairing:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ListenPairing")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- d.Close()
+	}()
+	// Wait briefly for Close() to set pairClosed and reach wg.Wait().
+	time.Sleep(30 * time.Millisecond)
+	close(releaseListenPairing)
+
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Daemon.Close: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Daemon.Close hung while racing with StartPair")
+	}
+
+	select {
+	case err := <-startPairErrCh:
+		if err == nil {
+			t.Fatal("expected StartPair to fail when daemon is closing")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartPair did not return after Daemon.Close")
+	}
+
+	tl := createdListener.Load()
+	if tl == nil {
+		t.Fatal("expected ListenPairing to have created a listener")
+	}
+	if !tl.closed.Load() {
+		t.Fatal("pairing listener leaked: Close() was not called when StartPair raced with Daemon.Close")
+	}
+}
+
+func TestDaemonConcurrentStartCloseAndIncomingConnections(t *testing.T) {
+	kp := mustGenKey(t, crypto.AlgoEd25519)
+
+	for i := 0; i < 10; i++ {
+		dir, err := os.MkdirTemp("/tmp", "ps-*")
+		if err != nil {
+			t.Fatalf("MkdirTemp: %v", err)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			_ = os.RemoveAll(dir)
+			t.Fatalf("chmod: %v", err)
+		}
+		store, err := state.Open(dir)
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			t.Fatalf("state.Open: %v", err)
+		}
+		phonePriv := key.NewNode()
+		if err := store.UpsertDevice(makeDevice("dev-1", "iPhone", phonePriv.Public(), protocol.PublicKeyInfo{
+			ID: "k1", Label: "k1", Algorithm: kp.Algorithm, PublicKeyBlob: kp.PublicBlob, Fingerprint: kp.Fingerprint,
+		})); err != nil {
+			_ = os.RemoveAll(dir)
+			t.Fatalf("UpsertDevice: %v", err)
+		}
+
+		memNet := transport.NewMemNetwork()
+		d, err := agent.NewDaemon(agent.DaemonConfig{
+			Store: store,
+			ListenSigning: func(_ context.Context, allowed []key.NodePublic, onConn func(*transport.PeerConn)) (transport.Listener, error) {
+				return memNet.Listen(allowed, onConn)
+			},
+			ListenPairing: func(_ context.Context, onConn func(*transport.PeerConn)) (transport.Listener, error) {
+				return memNet.ListenPairing(onConn)
+			},
+			MacName: "Race-Mac",
+		})
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			t.Fatalf("NewDaemon: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		if err := d.Start(ctx); err != nil {
+			cancel()
+			_ = os.RemoveAll(dir)
+			t.Fatalf("Start: %v", err)
+		}
+
+		signingAddr := d.SigningAddr()
+		ctrl := agent.NewControlClient(d.ControlSocketPath())
+		var wg sync.WaitGroup
+
+		// Concurrent agent.sock clients.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				if c, err := net.Dial("unix", d.AgentSocketPath()); err == nil {
+					_, _ = sshagent.NewClient(c).List()
+					_ = c.Close()
+				}
+			}
+		}()
+
+		// Concurrent control.sock clients (Status + StartPair).
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = ctrl.Status()
+			_, _ = ctrl.StartPair(ctx, "Race-Mac", time.Second)
+		}()
+
+		// Concurrent signing listener connections.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				if c, err := memNet.Dialer(phonePriv).Dial(ctx, signingAddr, protocol.SigningPort); err == nil {
+					_ = protocol.WriteFrame(c, protocol.PollPendingRequest{
+						V:           protocol.Version,
+						Type:        protocol.TypePollPendingRequest,
+						WaitSeconds: 1,
+					})
+					_ = c.Close()
+				}
+			}
+		}()
+
+		// Cancel context and call Close() concurrently with incoming connections.
+		time.Sleep(time.Duration(i%4) * time.Millisecond)
+		cancel()
+		if err := d.Close(); err != nil {
+			t.Fatalf("iter %d Close: %v", i, err)
+		}
+		wg.Wait()
+		_ = os.RemoveAll(dir)
 	}
 }

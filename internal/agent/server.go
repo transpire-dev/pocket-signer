@@ -57,23 +57,64 @@ type pairSession struct {
 	token     string
 	macName   string
 	expiresAt time.Time
-	listener  transport.Listener
 
-	mu      sync.Mutex
-	claimed bool
-	done    chan struct{}
-	result  pairResult
-	timer   *time.Timer
+	mu       sync.Mutex
+	listener transport.Listener
+	claimed  bool
+	done     chan struct{}
+	result   pairResult
+	timer    *time.Timer
 }
 
 func (s *pairSession) tryClaim() bool {
+	var timer *time.Timer
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	select {
+	case <-s.done:
+		s.mu.Unlock()
+		return false
+	default:
+	}
 	if s.claimed {
+		s.mu.Unlock()
 		return false
 	}
 	s.claimed = true
+	timer = s.timer
+	s.timer = nil
+	s.mu.Unlock()
+
+	if timer != nil {
+		timer.Stop()
+	}
 	return true
+}
+
+func (s *pairSession) expire(err error) {
+	var l transport.Listener
+
+	s.mu.Lock()
+	select {
+	case <-s.done:
+		s.mu.Unlock()
+		return
+	default:
+	}
+	if s.claimed {
+		s.mu.Unlock()
+		return
+	}
+	s.claimed = true
+	s.result = pairResult{err: err}
+	s.timer = nil
+	l = s.listener
+	s.listener = nil
+	close(s.done)
+	s.mu.Unlock()
+
+	if l != nil {
+		_ = l.Close()
+	}
 }
 
 func (s *pairSession) finish(dev *state.Device, err error) {
@@ -133,12 +174,13 @@ type Daemon struct {
 	agentListener   net.Listener
 	controlListener net.Listener
 	activeConns     map[net.Conn]struct{}
-	signingConns    map[key.NodePublic]map[net.Conn]struct{}
+	signingConns    map[key.NodePublic]map[net.Conn]context.CancelFunc
 
 	signingMu       sync.Mutex
 	signingListener transport.Listener
 
 	pairMu       sync.Mutex
+	pairClosed   bool
 	pairSessions map[string]*pairSession
 
 	wg sync.WaitGroup
@@ -205,7 +247,7 @@ func NewDaemon(cfg DaemonConfig) (*Daemon, error) {
 		broker:            newBroker(clock),
 		ephemeral:         newEphemeralStore(clock),
 		activeConns:       make(map[net.Conn]struct{}),
-		signingConns:      make(map[key.NodePublic]map[net.Conn]struct{}),
+		signingConns:      make(map[key.NodePublic]map[net.Conn]context.CancelFunc),
 		pairSessions:      make(map[string]*pairSession),
 	}
 	d.sshAgent = &sshAgent{daemon: d}
@@ -280,7 +322,6 @@ func (d *Daemon) Start(ctx context.Context) error {
 	}
 	d.agentListener = agentL
 	d.controlListener = controlL
-	d.stopParentCtx = context.AfterFunc(ctx, func() { _ = d.Close() })
 	d.mu.Unlock()
 
 	if _, err := d.syncSigningListener(); err != nil {
@@ -288,9 +329,16 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return fmt.Errorf("agent: start signing listener: %w", err)
 	}
 
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return errors.New("agent: daemon closed during startup")
+	}
 	d.wg.Add(2)
 	go d.serveUnixLoop(agentL, d.handleAgentConn)
 	go d.serveUnixLoop(controlL, d.handleControlConn)
+	d.stopParentCtx = context.AfterFunc(ctx, func() { _ = d.Close() })
+	d.mu.Unlock()
 	return nil
 }
 
@@ -335,7 +383,6 @@ func (d *Daemon) serveUnixLoop(l net.Listener, handler func(net.Conn)) {
 			_ = conn.Close()
 			return
 		}
-		d.wg.Add(1)
 		go func(c net.Conn) {
 			defer d.wg.Done()
 			handler(c)
@@ -349,6 +396,22 @@ func (d *Daemon) handleAgentConn(conn net.Conn) {
 	_ = sshagent.ServeAgent(d.sshAgent, conn)
 }
 
+func (d *Daemon) goTracked(fn func()) bool {
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return false
+	}
+	d.wg.Add(1)
+	d.mu.Unlock()
+
+	go func() {
+		defer d.wg.Done()
+		fn()
+	}()
+	return true
+}
+
 func (d *Daemon) trackConn(c net.Conn) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -356,6 +419,7 @@ func (d *Daemon) trackConn(c net.Conn) bool {
 		return false
 	}
 	d.activeConns[c] = struct{}{}
+	d.wg.Add(1)
 	return true
 }
 
@@ -365,20 +429,22 @@ func (d *Daemon) untrackConn(c net.Conn) {
 	d.mu.Unlock()
 }
 
-func (d *Daemon) trackSigningConn(peer key.NodePublic, c net.Conn) bool {
+func (d *Daemon) trackSigningConn(peer key.NodePublic, c net.Conn) (context.Context, context.CancelFunc, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.closed {
-		return false
+	if d.closed || d.ctx == nil {
+		return nil, nil, false
 	}
+	connCtx, connCancel := context.WithCancel(d.ctx)
 	d.activeConns[c] = struct{}{}
 	m := d.signingConns[peer]
 	if m == nil {
-		m = make(map[net.Conn]struct{})
+		m = make(map[net.Conn]context.CancelFunc)
 		d.signingConns[peer] = m
 	}
-	m[c] = struct{}{}
-	return true
+	m[c] = connCancel
+	d.wg.Add(1)
+	return connCtx, connCancel, true
 }
 
 func (d *Daemon) untrackSigningConn(peer key.NodePublic, c net.Conn) {
@@ -394,18 +460,23 @@ func (d *Daemon) untrackSigningConn(peer key.NodePublic, c net.Conn) {
 }
 
 func (d *Daemon) closeSigningConnsForPeer(peer key.NodePublic) {
+	type connEntry struct {
+		conn   net.Conn
+		cancel context.CancelFunc
+	}
 	d.mu.Lock()
-	var conns []net.Conn
+	var entries []connEntry
 	if m := d.signingConns[peer]; m != nil {
-		for c := range m {
-			conns = append(conns, c)
+		for c, cancel := range m {
+			entries = append(entries, connEntry{conn: c, cancel: cancel})
 		}
 		delete(d.signingConns, peer)
 	}
 	d.mu.Unlock()
 
-	for _, c := range conns {
-		_ = c.Close()
+	for _, e := range entries {
+		e.cancel()
+		_ = e.conn.Close()
 	}
 }
 
@@ -441,8 +512,9 @@ func (d *Daemon) Close() error {
 	d.broker.Close()
 	d.ephemeral.Close()
 
-	// Close all active pairing sessions.
+	// Close all active pairing sessions and prevent new ones from registering.
 	d.pairMu.Lock()
+	d.pairClosed = true
 	sessions := make([]*pairSession, 0, len(d.pairSessions))
 	for _, s := range d.pairSessions {
 		sessions = append(sessions, s)
@@ -589,12 +661,13 @@ func (d *Daemon) handleSigningConn(conn *transport.PeerConn) {
 	if conn == nil {
 		return
 	}
-	if !d.trackSigningConn(conn.PeerKey, conn) {
+	connCtx, connCancel, ok := d.trackSigningConn(conn.PeerKey, conn)
+	if !ok {
 		_ = conn.Close()
 		return
 	}
-	d.wg.Add(1)
 	defer d.wg.Done()
+	defer connCancel()
 	defer d.untrackSigningConn(conn.PeerKey, conn)
 	defer conn.Close()
 
@@ -651,7 +724,7 @@ func (d *Daemon) handleSigningConn(conn *transport.PeerConn) {
 			if waitSec > 30 {
 				waitSec = 30
 			}
-			challenges, err := d.broker.Poll(d.runCtx(), conn.PeerKey, time.Duration(waitSec)*time.Second)
+			challenges, err := d.broker.Poll(connCtx, conn.PeerKey, time.Duration(waitSec)*time.Second)
 			if err != nil {
 				return
 			}
@@ -741,14 +814,21 @@ func (d *Daemon) startPair(macName string, timeout time.Duration) (*PairSessionI
 		return nil, err
 	}
 
+	d.pairMu.Lock()
+	if d.pairClosed {
+		d.pairMu.Unlock()
+		sess.mu.Lock()
+		sess.listener = listener
+		sess.mu.Unlock()
+		sess.finish(nil, errors.New("agent: daemon shutting down"))
+		return nil, errors.New("agent: daemon shutting down")
+	}
 	sess.mu.Lock()
 	sess.listener = listener
 	sess.timer = time.AfterFunc(timeout, func() {
-		sess.finish(nil, errors.New("agent: pairing session timed out"))
+		sess.expire(errors.New("agent: pairing session timed out"))
 	})
 	sess.mu.Unlock()
-
-	d.pairMu.Lock()
 	d.pairSessions[sessionID] = sess
 	d.pairMu.Unlock()
 
@@ -791,7 +871,6 @@ func (d *Daemon) handlePairingConn(sess *pairSession, conn *transport.PeerConn) 
 		_ = conn.Close()
 		return
 	}
-	d.wg.Add(1)
 	defer d.wg.Done()
 	defer d.untrackConn(conn)
 	defer conn.Close()

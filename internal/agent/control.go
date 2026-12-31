@@ -304,13 +304,13 @@ func (d *Daemon) dispatchControl(conn net.Conn, req controlRequest) (any, error)
 		}
 		// Detect early client disconnect while waiting on a long-lived WaitPair call.
 		clientGone := make(chan struct{})
-		d.wg.Add(1)
-		go func() {
-			defer d.wg.Done()
+		if !d.goTracked(func() {
 			var b [1]byte
 			_, _ = conn.Read(b[:])
 			close(clientGone)
-		}()
+		}) {
+			close(clientGone)
+		}
 		return d.waitPair(p.SessionID, clientGone)
 
 	case controlMethodListDevices:

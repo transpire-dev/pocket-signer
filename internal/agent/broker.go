@@ -194,6 +194,9 @@ func (b *Broker) Poll(ctx context.Context, owner key.NodePublic, wait time.Durat
 	}()
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		b.mu.Lock()
 		b.pruneExpiredLocked(b.clock())
 		challenges := b.challengesForOwnerLocked(owner)

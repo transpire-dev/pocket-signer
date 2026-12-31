@@ -12,7 +12,6 @@ import (
 	sshagent "golang.org/x/crypto/ssh/agent"
 
 	"pocketsigner.org/internal/crypto"
-	"pocketsigner.org/internal/push"
 	"pocketsigner.org/internal/state"
 )
 
@@ -183,13 +182,11 @@ func (d *Daemon) triggerWake(cfg state.Config, dev state.Device, reqID string) {
 	if notifier == nil {
 		return
 	}
-	d.wg.Add(1)
-	go func(n push.Notifier) {
-		defer d.wg.Done()
+	d.goTracked(func() {
 		wakeCtx, cancel := context.WithTimeout(d.runCtx(), wakeTimeout)
 		defer cancel()
-		if err := n.Wake(wakeCtx, reqID); err != nil {
+		if err := notifier.Wake(wakeCtx, reqID); err != nil {
 			d.logf("agent: push wake failed for device %s (request %s): %v", dev.ID, reqID, err)
 		}
-	}(notifier)
+	})
 }
