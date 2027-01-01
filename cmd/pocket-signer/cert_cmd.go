@@ -29,11 +29,15 @@ func defaultAllmyramDir() string {
 
 func cmdCert(defaultDir string, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprintln(stdout, `Usage: pocket-signer cert mint [flags]
+		fmt.Fprintln(stdout, `Usage: pocket-signer cert <command> [flags]
 
-Mint an ephemeral SSH user certificate signed by a CA key on your paired phone.
+Commands:
+  mint             Mint an ephemeral SSH user certificate signed by your paired phone
+  recovery-ca      Generate an independent, encrypted software CA for offline backup
+  recovery-mint    Mint a short-lived SSH user certificate using the offline CA
 
-Flags:
+Flags for mint:
+
   --allmyram              Mint an allmyram Ed25519 day key into --dir (default ~/.config/allmyram)
   --ca FINGERPRINT        CA key SHA256 fingerprint (required when agent holds multiple keys)
   --type ALGO             Subject key type: p384, p521, mldsa44-ed25519, mldsa87-p384, or ed25519 (default p384)
@@ -49,15 +53,21 @@ Flags:
 
 `+allmyramKeyTypeNote)
 		if len(args) == 0 {
-			return errors.New("cert requires subcommand 'mint'")
+			return errors.New("cert requires a subcommand (mint, recovery-ca, recovery-mint)")
 		}
 		return nil
 	}
 
-	if args[0] != "mint" {
-		return fmt.Errorf("unknown cert subcommand %q (expected 'mint')", args[0])
+	switch args[0] {
+	case "mint":
+		return cmdCertMint(defaultDir, args[1:], stdout, stderr)
+	case "recovery-ca":
+		return cmdRecoveryCA(args[1:], stdout, stderr, readRecoveryPassphrase)
+	case "recovery-mint":
+		return cmdRecoveryMint(args[1:], os.Stdin, stdout, stderr, readRecoveryPassphrase)
+	default:
+		return fmt.Errorf("unknown cert subcommand %q (expected mint, recovery-ca, or recovery-mint)", args[0])
 	}
-	return cmdCertMint(defaultDir, args[1:], stdout, stderr)
 }
 
 func cmdCertMint(defaultDir string, args []string, stdout, stderr io.Writer) error {

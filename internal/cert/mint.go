@@ -109,13 +109,41 @@ func defaultStandardExtensions() map[string]string {
 // certificate before writing anything to disk, and optionally writes
 // OutputKeyPath (0600) and OutputKeyPath+"-cert.pub" (0644) atomically.
 func MintStandardUserCert(opts MintStandardOptions) (*MintedCert, error) {
+	req, err := standardMintRequest(opts)
+	if err != nil {
+		return nil, err
+	}
+	return mintUserCert(req)
+}
+
+// MintStandardUserCertWithSigner uses an explicitly supplied local CA signer
+// instead of an SSH agent. It shares the same certificate construction and
+// verification path as remote CA signing.
+func MintStandardUserCertWithSigner(opts MintStandardOptions, ca ssh.Signer) (*MintedCert, error) {
+	if ca == nil {
+		return nil, errors.New("cert: CA signer is required")
+	}
+	if opts.AgentSocket != "" || opts.CAFingerprint != "" {
+		return nil, errors.New("cert: local CA signer cannot be combined with agent selection")
+	}
+	req, err := standardMintRequest(opts)
+	if err != nil {
+		return nil, err
+	}
+	pub := ca.PublicKey().Marshal()
+	return mintUserCertWithCA(req, pub, func(data []byte) (*ssh.Signature, error) {
+		return ca.Sign(rand.Reader, data)
+	})
+}
+
+func standardMintRequest(opts MintStandardOptions) (mintRequest, error) {
 	subjectName := opts.SubjectAlgo
 	if subjectName == "" {
 		subjectName = DefaultSubjectAlgo
 	}
 	subjectAlgo, err := NormalizeSubjectAlgo(subjectName)
 	if err != nil {
-		return nil, err
+		return mintRequest{}, err
 	}
 
 	validFor := opts.ValidFor
@@ -123,16 +151,16 @@ func MintStandardUserCert(opts MintStandardOptions) (*MintedCert, error) {
 		validFor = DefaultValidFor
 	}
 	if validFor < 0 {
-		return nil, fmt.Errorf("cert: valid duration must be positive, got %v", validFor)
+		return mintRequest{}, fmt.Errorf("cert: valid duration must be positive, got %v", validFor)
 	}
 
 	if len(opts.Principals) == 0 {
-		return nil, errors.New("cert: at least one principal is required")
+		return mintRequest{}, errors.New("cert: at least one principal is required")
 	}
 	principals := make([]string, len(opts.Principals))
 	for i, p := range opts.Principals {
 		if strings.TrimSpace(p) == "" {
-			return nil, fmt.Errorf("cert: principal at index %d must not be empty", i)
+			return mintRequest{}, fmt.Errorf("cert: principal at index %d must not be empty", i)
 		}
 		principals[i] = p
 	}
@@ -144,12 +172,12 @@ func MintStandardUserCert(opts MintStandardOptions) (*MintedCert, error) {
 
 	var serialBuf [8]byte
 	if _, err := rand.Read(serialBuf[:]); err != nil {
-		return nil, fmt.Errorf("cert: generate serial: %w", err)
+		return mintRequest{}, fmt.Errorf("cert: generate serial: %w", err)
 	}
 	serial := binary.BigEndian.Uint64(serialBuf[:])
 
 	now := currentTime(opts.Now)
-	return mintUserCert(mintRequest{
+	return mintRequest{
 		agentSocket:     opts.AgentSocket,
 		caFingerprint:   opts.CAFingerprint,
 		subjectAlgo:     subjectAlgo,
@@ -163,7 +191,7 @@ func MintStandardUserCert(opts MintStandardOptions) (*MintedCert, error) {
 		criticalOptions: opts.CriticalOptions,
 		keyComment:      opts.KeyID,
 		outputKeyPath:   opts.OutputKeyPath,
-	})
+	}, nil
 }
 
 // MintAllmyramDayKey mints an Ed25519 day-key certificate matching allmyram's
@@ -228,10 +256,21 @@ func mintUserCert(req mintRequest) (*MintedCert, error) {
 	defer conn.Close()
 
 	agentClient := sshagent.NewClient(conn)
-	caKey, caFP, err := selectCAKey(agentClient, req.caFingerprint)
+	caKey, _, err := selectCAKey(agentClient, req.caFingerprint)
 	if err != nil {
 		return nil, err
 	}
+	return mintUserCertWithCA(req, caKey.Blob, func(data []byte) (*ssh.Signature, error) {
+		sig, err := agentClient.SignWithFlags(caKey, data, 0)
+		if err != nil {
+			return nil, fmt.Errorf("agent sign: %w", err)
+		}
+		return sig, nil
+	})
+}
+
+func mintUserCertWithCA(req mintRequest, caPubBlob []byte, sign func([]byte) (*ssh.Signature, error)) (*MintedCert, error) {
+	caFP := crypto.FingerprintSHA256(caPubBlob)
 
 	kp, err := crypto.GenerateKey(req.subjectAlgo)
 	if err != nil {
@@ -254,15 +293,15 @@ func mintUserCert(req mintRequest) (*MintedCert, error) {
 		ValidBefore:     req.validBefore,
 		CriticalOptions: req.criticalOptions,
 		Extensions:      req.extensions,
-		CAPubBlob:       caKey.Blob,
+		CAPubBlob:       caPubBlob,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("cert: build unsigned certificate: %w", err)
 	}
 
-	sig, err := agentClient.SignWithFlags(caKey, toSign, 0)
+	sig, err := sign(toSign)
 	if err != nil {
-		return nil, fmt.Errorf("cert: agent sign certificate: %w", err)
+		return nil, fmt.Errorf("cert: CA sign certificate: %w", err)
 	}
 
 	certBlob, err := crypto.FinalizeCert(unsigned, sig)
@@ -270,7 +309,7 @@ func mintUserCert(req mintRequest) (*MintedCert, error) {
 		return nil, fmt.Errorf("cert: finalize certificate: %w", err)
 	}
 
-	if _, err := crypto.VerifyCert(certBlob, caKey.Blob, req.now); err != nil {
+	if _, err := crypto.VerifyCert(certBlob, caPubBlob, req.now); err != nil {
 		return nil, fmt.Errorf("cert: verify minted certificate: %w", err)
 	}
 

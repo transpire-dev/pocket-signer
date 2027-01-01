@@ -668,8 +668,8 @@ func writeSecretJSON(path string, v any) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("transport: close %s: %w", path, err)
 	}
-	if err := os.Link(tmpName, path); err != nil {
-		return fmt.Errorf("transport: link %s: %w", path, err)
+	if err := publishSecretFile(tmpName, path); err != nil {
+		return fmt.Errorf("transport: publish %s: %w", path, err)
 	}
 	return nil
 }

@@ -89,7 +89,7 @@ public final class MainActivity extends Activity {
         setContentView(scroll);
         scroll.requestApplyInsets();
         header("Pocket Signer", 28);
-        status = text("Starting shared Go core…", false);
+        status = text("Starting shared Go core…", true);
         run("Opening certificate signer…", () -> {
             // New child directory created by Go with 0700. noBackupFilesDir is
             // also excluded from Android auto-backup and device transfer.
