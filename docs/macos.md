@@ -13,22 +13,48 @@ Open Pocket Signer on your iPhone or iPad, open **Keys**, tap **+**, and create 
 
 ## 2. Install the Host CLI
 
-Pocket Signer requires **Go 1.27+** (for stdlib `crypto/mldsa`):
+### Option A: Prebuilt Signed & Notarized Binary (recommended, no Go required)
+
+Download the latest Apple-signed and notarized macOS tarball from [GitHub Releases](https://github.com/transpire-dev/pocket-signer/releases/latest):
+
+```bash
+(
+  set -euo pipefail
+  VERSION=v0.1.2
+  ARCH=$(uname -m | sed 's/x86_64/amd64/')
+  TMP=$(mktemp -d)
+  trap 'rm -rf "$TMP"' EXIT
+  cd "$TMP"
+
+  curl -fsSLO "https://github.com/transpire-dev/pocket-signer/releases/download/${VERSION}/pocket-signer-${VERSION}-darwin-${ARCH}.tar.gz"
+  curl -fsSLO "https://github.com/transpire-dev/pocket-signer/releases/download/${VERSION}/SHA256SUMS"
+  grep "pocket-signer-${VERSION}-darwin-${ARCH}\.tar\.gz$" SHA256SUMS | shasum -a 256 -c -
+
+  tar -xzf "pocket-signer-${VERSION}-darwin-${ARCH}.tar.gz"
+  mkdir -p ~/.local/bin
+  install -m 0755 "pocket-signer-${VERSION}-darwin-${ARCH}/pocket-signer" ~/.local/bin/pocket-signer
+)
+```
+
+*(You can verify the Apple Developer ID signature after installing with `codesign --verify --strict --verbose=2 ~/.local/bin/pocket-signer`. If you have the GitHub CLI installed and want to verify GitHub build provenance too, add `gh attestation verify "pocket-signer-${VERSION}-darwin-${ARCH}.tar.gz" -R transpire-dev/pocket-signer` right before `tar -xzf` inside the subshell.)*
+
+Make sure `~/.local/bin` is in your `PATH` (for example `export PATH="$HOME/.local/bin:$PATH"` in `~/.zshrc`).
+
+### Option B: Install with Go (Go 1.27+)
 
 ```bash
 brew install go
 go install github.com/transpire-dev/pocket-signer/cmd/pocket-signer@latest
 ```
 
-`go install` places the binary at `$(go env GOPATH)/bin/pocket-signer` (`~/go/bin/pocket-signer` by default). Either add `~/go/bin` to your `PATH` or install the binary into `~/.local/bin`:
+`go install` places the binary at `$(go env GOPATH)/bin/pocket-signer` (`~/go/bin/pocket-signer` by default). Either add `~/go/bin` to your `PATH` or copy the binary into `~/.local/bin`:
 
 ```bash
 mkdir -p ~/.local/bin
-cp "$(go env GOPATH)/bin/pocket-signer" ~/.local/bin/pocket-signer
-chmod 0755 ~/.local/bin/pocket-signer
+install -m 0755 "$(go env GOPATH)/bin/pocket-signer" ~/.local/bin/pocket-signer
 ```
 
-Verify it is on your `PATH`:
+Verify `pocket-signer` is on your `PATH`:
 
 ```bash
 pocket-signer version

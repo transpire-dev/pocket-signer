@@ -30,7 +30,8 @@ Open Pocket Signer, go to **Keys**, tap **+**, and generate a key (`ssh-mldsa87-
 
 ### 2. Install or Build the Host CLI (macOS or Linux)
 
-Install with Go (requires Go 1.27+):
+- **Prebuilt binaries (recommended, no Go required):** Download signed & Apple-notarized macOS (`darwin-arm64`, `darwin-amd64`) or Linux (`linux-amd64`, `linux-arm64`) tarballs + `SHA256SUMS` from [GitHub Releases](https://github.com/transpire-dev/pocket-signer/releases/latest) (see [docs/macos.md](docs/macos.md#2-install-the-host-cli) for copy-paste install + `gh attestation verify` commands).
+- **Or install with Go (requires Go 1.27+):**
 
 ```bash
 go install github.com/transpire-dev/pocket-signer/cmd/pocket-signer@latest
@@ -38,7 +39,7 @@ go install github.com/transpire-dev/pocket-signer/cmd/pocket-signer@latest
 
 Make sure `$(go env GOPATH)/bin` (default `~/go/bin`) is in your `PATH`, or copy the binary to `~/.local/bin/pocket-signer`.
 
-Or build from a local checkout (including the headless simulator):
+- **Or build from a local checkout** (including the headless simulator):
 
 ```bash
 go build -o ./bin/pocket-signer ./cmd/pocket-signer
