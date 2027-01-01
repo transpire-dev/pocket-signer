@@ -15,19 +15,100 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/transpire-dev/pocket-signer/internal/crypto"
 	"github.com/transpire-dev/pocket-signer/mobile"
 )
 
-func TestCBridgeArchiveAndHeaderABI(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("C archive harness test runs on darwin")
+func cHarnessCompileArgs(goos, includeDir, cSrc, archivePath, cBin string) (string, []string, bool) {
+	base := []string{"-Wall", "-Wextra", "-Werror", "-I", includeDir, cSrc, archivePath}
+	switch goos {
+	case "darwin":
+		return "clang", append(base,
+			"-framework", "CoreFoundation",
+			"-framework", "Security",
+			"-framework", "SystemConfiguration",
+			"-lresolv",
+			"-o", cBin,
+		), true
+	case "linux":
+		compiler := os.Getenv("CC")
+		if compiler == "" {
+			compiler = "cc"
+		}
+		return compiler, append(base, "-lpthread", "-lm", "-o", cBin), true
+	default:
+		return "", nil, false
 	}
+}
 
+func TestCHarnessCompileArgs(t *testing.T) {
+	t.Run("darwin", func(t *testing.T) {
+		compiler, args, ok := cHarnessCompileArgs("darwin", "include", "/tmp/h.c", "/tmp/lib.a", "/tmp/h")
+		if !ok {
+			t.Fatal("expected darwin to be supported")
+		}
+		if compiler != "clang" {
+			t.Fatalf("compiler = %q, want clang", compiler)
+		}
+		for _, want := range []string{"-Wall", "-Wextra", "-Werror", "-I", "include", "/tmp/h.c", "/tmp/lib.a", "-framework", "CoreFoundation", "Security", "SystemConfiguration", "-lresolv", "-o", "/tmp/h"} {
+			if !slices.Contains(args, want) {
+				t.Errorf("darwin args %v missing %q", args, want)
+			}
+		}
+	})
+
+	t.Run("linux_default_cc", func(t *testing.T) {
+		t.Setenv("CC", "")
+		compiler, args, ok := cHarnessCompileArgs("linux", "include", "/tmp/h.c", "/tmp/lib.a", "/tmp/h")
+		if !ok {
+			t.Fatal("expected linux to be supported")
+		}
+		if compiler != "cc" {
+			t.Fatalf("compiler = %q, want cc", compiler)
+		}
+		for _, want := range []string{"-Wall", "-Wextra", "-Werror", "-I", "include", "/tmp/h.c", "/tmp/lib.a", "-lpthread", "-lm", "-o", "/tmp/h"} {
+			if !slices.Contains(args, want) {
+				t.Errorf("linux args %v missing %q", args, want)
+			}
+		}
+		if slices.Contains(args, "-framework") {
+			t.Errorf("linux args %v should not include -framework", args)
+		}
+	})
+
+	t.Run("linux_respects_CC", func(t *testing.T) {
+		t.Setenv("CC", "gcc-14")
+		compiler, _, ok := cHarnessCompileArgs("linux", "include", "/tmp/h.c", "/tmp/lib.a", "/tmp/h")
+		if !ok {
+			t.Fatal("expected linux to be supported")
+		}
+		if compiler != "gcc-14" {
+			t.Fatalf("compiler = %q, want gcc-14", compiler)
+		}
+	})
+
+	t.Run("unsupported_os", func(t *testing.T) {
+		_, _, ok := cHarnessCompileArgs("windows", "include", "/tmp/h.c", "/tmp/lib.a", "/tmp/h")
+		if ok {
+			t.Fatal("expected windows to be unsupported")
+		}
+	})
+}
+
+func TestCBridgeArchiveAndHeaderABI(t *testing.T) {
 	tmp := t.TempDir()
 	archivePath := filepath.Join(tmp, "libpocketsigner.a")
+	cSrc := filepath.Join(tmp, "harness.c")
+	cBin := filepath.Join(tmp, "harness")
+	stateDir := filepath.Join(tmp, "state")
+
+	compiler, ccArgs, supported := cHarnessCompileArgs(runtime.GOOS, "include", cSrc, archivePath, cBin)
+	if !supported {
+		t.Skipf("C archive harness test unsupported on %s", runtime.GOOS)
+	}
 
 	buildCmd := exec.Command("go", "build",
 		"-buildmode=c-archive",
@@ -55,10 +136,6 @@ func TestCBridgeArchiveAndHeaderABI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("json.Marshal: %v", err)
 	}
-
-	cSrc := filepath.Join(tmp, "harness.c")
-	cBin := filepath.Join(tmp, "harness")
-	stateDir := filepath.Join(tmp, "state")
 
 	program := `#include "pocketsigner.h"
 #include <stdio.h>
@@ -175,19 +252,9 @@ int main(int argc, char** argv) {
 		t.Fatalf("write harness.c: %v", err)
 	}
 
-	ccCmd := exec.Command("clang",
-		"-Wall", "-Wextra", "-Werror",
-		"-I", "include",
-		cSrc,
-		archivePath,
-		"-framework", "CoreFoundation",
-		"-framework", "Security",
-		"-framework", "SystemConfiguration",
-		"-lresolv",
-		"-o", cBin,
-	)
+	ccCmd := exec.Command(compiler, ccArgs...)
 	if out, err := ccCmd.CombinedOutput(); err != nil {
-		t.Fatalf("clang harness failed: %v\n%s", err, out)
+		t.Fatalf("%s harness failed: %v\n%s", compiler, err, out)
 	}
 
 	runCmd := exec.Command(cBin, stateDir, string(regReqJSON))
