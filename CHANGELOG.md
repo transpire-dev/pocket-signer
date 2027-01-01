@@ -4,6 +4,10 @@ All notable changes to Pocket Signer are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- Moved Go CI (including the `mobile/cbridge` C-archive ABI harness, `GOOS=darwin` vet, and Linux/Darwin cross-builds) onto `ubuntu-latest` and gated macOS `Swift (PocketSignerKit)` CI on `ios/**` changes via `scripts/detect-ios-changes.sh` (`.github/workflows/ci.yml`).
+- Moved release signing and Apple notarization off `macos-latest` onto `ubuntu-latest` using SHA-256-pinned `rcodesign` (`apple-codesign` 0.29.0) with fail-closed notary log verification (`.github/workflows/release.yml`, `deploy/release/`).
+
 ## [v0.1.2] - 2027-01-01
 
 ### Added
