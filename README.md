@@ -200,3 +200,8 @@ Authorize **both** public keys in `authorized_keys`, SSH CA trusted-user-CA list
 ## License
 
 Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for details.
+
+## Android
+```
+gradle -p android --no-daemon :app:assembleDebug
+```

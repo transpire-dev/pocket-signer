@@ -1,0 +1,55 @@
+// Copyright 2027 Pocket Signer contributors
+// SPDX-License-Identifier: Apache-2.0
+
+plugins {
+    id 'com.android.application'
+}
+
+def repo = rootProject.projectDir.parentFile
+def nativeDir = layout.buildDirectory.dir('generated/pocketsigner/jniLibs')
+
+android {
+    namespace 'dev.transpire.pocketsigner'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'dev.transpire.pocketsigner'
+        minSdk 35
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0-android'
+        ndk {
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    ndkVersion '28.2.13676358'
+
+    sourceSets {
+        main.jniLibs.srcDir(nativeDir)
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+}
+
+tasks.register('buildPocketSignerCore', Exec) {
+    workingDir(repo)
+    commandLine 'bash', new File(repo, 'scripts/build-android-core.sh').absolutePath,
+            nativeDir.get().asFile.absolutePath
+    // Native output also depends on the SDK/NDK and Go versions.
+    // Always invoke Go; its own build cache provides incremental builds.
+    outputs.upToDateWhen { false }
+    outputs.dir(nativeDir)
+}
+tasks.matching { it.name == 'preBuild' || it.name ==~ /merge.*JniLibFolders/ }.configureEach {
+    dependsOn tasks.named('buildPocketSignerCore')
+}
