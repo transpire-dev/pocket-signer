@@ -2,51 +2,49 @@
 # Copyright 2027 Gavin Carothers
 # SPDX-License-Identifier: Apache-2.0
 #
-# Sign and notarize macOS pocket-signer CLI binaries (darwin/arm64 and
-# darwin/amd64) with a Developer ID Application certificate and Apple
-# notarytool. Designed for GitHub Actions release runners and local debugging.
+# Cross-platform (Linux & macOS) Apple code signing and notarization helper for
+# pocket-signer Mach-O CLI binaries (darwin/arm64 and darwin/amd64) backed by
+# rcodesign (apple-codesign 0.29.0).
 #
 # Subcommands:
-#   keychain-import  import a Developer ID .p12 into a throwaway keychain (CI)
-#   sign             codesign one or more Mach-O CLI binaries (Hardened Runtime)
-#   submit           zip signed binaries and submit to Apple notarytool (no wait)
-#   finish           wait for Apple notarization to reach Accepted
-#   keychain-delete  remove the throwaway keychain (CI, always)
+#   sign    sign one or more Mach-O CLI binaries with Developer ID .p12
+#   submit  zip signed binaries and submit to Apple Notary API (no wait)
+#   finish  wait for Apple notarization and verify status is Accepted
 #
-# Secrets are never echoed. Passwords are read from named environment variables.
+# Secrets are never echoed or passed on command lines. Passwords are read from
+# named environment variables and written to 0600 temporary files deleted on exit.
 set -euo pipefail
+
+RCODESIGN="${RCODESIGN_BIN:-rcodesign}"
+TMP_WORK=""
+
+cleanup() {
+  if [[ -n "${TMP_WORK:-}" && -d "$TMP_WORK" ]]; then
+    rm -rf "$TMP_WORK"
+  fi
+}
+trap cleanup EXIT
 
 usage() {
   cat <<'EOF'
 usage: deploy/release/macsign.sh SUBCOMMAND [OPTIONS]
 
-  keychain-import --p12 FILE --password-env VAR --keychain PATH
-      Create a throwaway keychain at PATH with a random password, import the
-      .p12 (password read from env var VAR), allow non-interactive codesign
-      access, and prepend PATH to the user keychain search list.
+  sign --p12 FILE --password-env VAR [--identifier BUNDLE_ID] --bin FILE [--bin FILE ...]
+      Sign each Mach-O CLI binary with rcodesign (--for-notarization, which
+      enforces Developer ID cert, Apple TSA timestamp, and Hardened Runtime),
+      and confirm `go version -m` still reads Go build metadata.
+      Default identifier: dev.transpire.pocketsigner.cli
 
-  keychain-delete --keychain PATH
-      Remove PATH from the user keychain search list and delete it. Succeeds
-      if already absent.
-
-  sign --identity ID [--keychain PATH] [--identifier BUNDLE_ID] --bin FILE [--bin FILE ...]
-      Sign each Mach-O CLI binary with Hardened Runtime and secure timestamp,
-      verify with codesign --verify --strict, and confirm `go version -m`
-      still reads Go build metadata. Default identifier:
-      dev.transpire.pocketsigner.cli
-
-  submit --bin FILE [--bin FILE ...] AUTH
+  submit --bin FILE [--bin FILE ...] --key P8FILE --key-id ID --issuer ID
       Package all signed binaries into a single zip (preserving each binary's
       parent directory name so darwin-arm64/pocket-signer and
-      darwin-amd64/pocket-signer coexist) and submit via `xcrun notarytool
-      submit --no-wait`. Prints only the submission ID on stdout.
+      darwin-amd64/pocket-signer coexist) and submit via `rcodesign notary-submit`
+      without waiting. Prints only the submission UUID on stdout.
 
-  finish --id SUBMISSION_ID AUTH [--timeout DURATION]
-      Wait for Apple notarization (default timeout 45m). Prints the full
-      notarytool log and exits 1 unless status is Accepted.
-
-  AUTH is either --keychain-profile NAME
-  or --key P8FILE --key-id ID --issuer ID
+  finish --id SUBMISSION_ID --key P8FILE --key-id ID --issuer ID [--timeout DURATION]
+      Wait for Apple notarization (default timeout 45m; supports Nh, Nm, Ns, or
+      plain seconds), fetch the notary log, and fail closed unless status is
+      exactly Accepted.
 EOF
 }
 
@@ -63,214 +61,182 @@ need_args() {
   done
 }
 
-abs_path() {
-  local dir
-  dir=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || die "directory of $1 does not exist"
-  echo "$dir/$(basename "$1")"
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
 }
 
-list_keychains() {
-  security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//'
-}
-
-set_keychains() {
-  security list-keychains -d user -s "$@"
-}
-
-auth=()
-parse_auth_opt() {
-  case $1 in
-    --keychain-profile) profile=${2:?"--keychain-profile needs a value"}; shift_n=2 ;;
-    --key) key=${2:?"--key needs a value"}; shift_n=2 ;;
-    --key-id) key_id=${2:?"--key-id needs a value"}; shift_n=2 ;;
-    --issuer) issuer=${2:?"--issuer needs a value"}; shift_n=2 ;;
-    *) return 1 ;;
-  esac
-}
-
-build_auth() {
-  if [[ -n ${profile:-} ]]; then
-    [[ -z ${key:-}${key_id:-}${issuer:-} ]] || die "$1: use either --keychain-profile or --key/--key-id/--issuer, not both"
-    auth=(--keychain-profile "$profile")
+parse_duration_seconds() {
+  local raw=$1
+  if [[ $raw =~ ^[0-9]+$ ]]; then
+    echo "$raw"
+  elif [[ $raw =~ ^([0-9]+)s$ ]]; then
+    echo "${BASH_REMATCH[1]}"
+  elif [[ $raw =~ ^([0-9]+)m$ ]]; then
+    echo "$(( BASH_REMATCH[1] * 60 ))"
+  elif [[ $raw =~ ^([0-9]+)h$ ]]; then
+    echo "$(( BASH_REMATCH[1] * 3600 ))"
   else
-    [[ -n ${key:-}${key_id:-}${issuer:-} ]] || die "$1: give --keychain-profile NAME, or --key, --key-id and --issuer"
-    need_args "$1" key key_id issuer
-    [[ -f $key ]] || die "$1: $key does not exist"
-    auth=(--key "$key" --key-id "$key_id" --issuer "$issuer")
+    die "invalid duration '$raw' (use e.g. 3h, 45m, 600s, or integer seconds)"
   fi
 }
 
-json_field() {
-  plutil -extract "$1" raw -o - -
+json_status() {
+  if command -v jq >/dev/null 2>&1; then
+    jq -r '.status // empty'
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json, sys; data = json.load(sys.stdin); print(data.get("status", "") if isinstance(data, dict) else "")'
+  else
+    die "neither jq nor python3 found to parse notary log JSON"
+  fi
 }
 
-cmd_keychain_import() {
-  local p12= password_env= keychain=
-  while [[ $# -gt 0 ]]; do
-    case $1 in
-      --p12) p12=${2:?"--p12 needs a value"}; shift 2 ;;
-      --password-env) password_env=${2:?"--password-env needs a value"}; shift 2 ;;
-      --keychain) keychain=${2:?"--keychain needs a value"}; shift 2 ;;
-      *) die "keychain-import: unknown option $1" ;;
-    esac
-  done
-  need_args keychain-import p12 password_env keychain
-  [[ -f $p12 ]] || die "keychain-import: $p12 does not exist"
-  [[ -n ${!password_env:-} ]] || die "keychain-import: environment variable $password_env is empty or unset"
-  keychain=$(abs_path "$keychain")
-  [[ ! -e $keychain ]] || die "keychain-import: $keychain already exists; run keychain-delete first"
-
-  local kc_pass
-  kc_pass=$(openssl rand -hex 24)
-
-  if ! (
+encode_api_key() {
+  local out_path=$1 issuer=$2 key_id=$3 key_p8=$4
+  (
     set +x
-    security create-keychain -p "$kc_pass" "$keychain" &&
-      security set-keychain-settings "$keychain" &&
-      security unlock-keychain -p "$kc_pass" "$keychain" &&
-      security import "$p12" -k "$keychain" -P "${!password_env}" -T /usr/bin/codesign -T /usr/bin/security &&
-      security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" "$keychain" >/dev/null
-  ); then
-    security delete-keychain "$keychain" 2>/dev/null || true
-    die "keychain-import: could not import $p12 (verify \$$password_env and .p12 file)"
-  fi
-
-  local identities
-  identities=$(security find-identity -v -p codesigning "$keychain" | grep -E '^[[:space:]]*[0-9]+\)' || true)
-  if [[ -z $identities ]]; then
-    security delete-keychain "$keychain" 2>/dev/null || true
-    die "keychain-import: $p12 holds no valid code signing identity"
-  fi
-
-  local existing=() line
-  while IFS= read -r line; do
-    [[ -n $line ]] && existing+=("$line")
-  done < <(list_keychains)
-  set_keychains "$keychain" ${existing[@]+"${existing[@]}"}
-
-  echo "$identities"
-}
-
-cmd_keychain_delete() {
-  local keychain=
-  while [[ $# -gt 0 ]]; do
-    case $1 in
-      --keychain) keychain=${2:?"--keychain needs a value"}; shift 2 ;;
-      *) die "keychain-delete: unknown option $1" ;;
-    esac
-  done
-  need_args keychain-delete keychain
-  if [[ ! -d "$(dirname "$keychain")" ]]; then
-    return 0
-  fi
-  keychain=$(abs_path "$keychain")
-
-  local keep=() line found=0
-  while IFS= read -r line; do
-    [[ -n $line ]] || continue
-    if [[ $line == "$keychain" ]]; then
-      found=1
-    else
-      keep+=("$line")
-    fi
-  done < <(list_keychains)
-  if ((found)); then
-    set_keychains ${keep[@]+"${keep[@]}"}
-  fi
-  if [[ -e $keychain ]]; then
-    security delete-keychain "$keychain"
-  fi
+    "$RCODESIGN" encode-app-store-connect-api-key -o "$out_path" "$issuer" "$key_id" "$key_p8" >/dev/null 2>&1
+  ) || die "failed to encode App Store Connect API key JSON"
+  chmod 600 "$out_path"
 }
 
 cmd_sign() {
-  local identity= keychain= identifier="dev.transpire.pocketsigner.cli"
+  local p12="" password_env="" identifier="dev.transpire.pocketsigner.cli"
   local bins=()
   while [[ $# -gt 0 ]]; do
-    case $1 in
-      --identity) identity=${2:?"--identity needs a value"}; shift 2 ;;
-      --keychain) keychain=${2:?"--keychain needs a value"}; shift 2 ;;
+    case "$1" in
+      --p12) p12=${2:?"--p12 needs a value"}; shift 2 ;;
+      --password-env) password_env=${2:?"--password-env needs a value"}; shift 2 ;;
       --identifier) identifier=${2:?"--identifier needs a value"}; shift 2 ;;
       --bin) bins+=("${2:?"--bin needs a value"}"); shift 2 ;;
       *) die "sign: unknown option $1" ;;
     esac
   done
-  need_args sign identity
+  need_args sign p12 password_env
   [[ ${#bins[@]} -gt 0 ]] || die "sign: at least one --bin FILE is required"
+  [[ -f "$p12" ]] || die "sign: $p12 does not exist"
+  [[ -n ${!password_env:-} ]] || die "sign: environment variable $password_env is empty or unset"
+  need_cmd "$RCODESIGN"
+  need_cmd go
 
-  local kc=()
-  [[ -z $keychain ]] || kc=(--keychain "$keychain")
+  umask 077
+  TMP_WORK=$(mktemp -d "${TMPDIR:-/tmp}/ps-sign.XXXXXX")
+
+  local pw_file="$TMP_WORK/p12.pass"
+  (
+    set +x
+    printf '%s' "${!password_env}" > "$pw_file"
+  )
+  chmod 600 "$pw_file"
 
   local bin
   for bin in "${bins[@]}"; do
-    [[ -f $bin ]] || die "sign: binary $bin does not exist"
-    codesign --force --options runtime --timestamp --sign "$identity" \
-      ${kc[@]+"${kc[@]}"} -i "$identifier" "$bin"
-    codesign --verify --strict --verbose=2 "$bin"
+    [[ -f "$bin" ]] || die "sign: binary $bin does not exist"
+    "$RCODESIGN" sign \
+      --p12-file "$p12" \
+      --p12-password-file "$pw_file" \
+      --for-notarization \
+      --binary-identifier "$identifier" \
+      "$bin"
     go version -m "$bin" >/dev/null || die "sign: go version -m cannot read $bin after signing"
     echo "signed $bin"
   done
 }
 
 cmd_submit() {
-  local profile= key= key_id= issuer= shift_n
+  local key="" key_id="" issuer=""
   local bins=()
   while [[ $# -gt 0 ]]; do
-    case $1 in
+    case "$1" in
       --bin) bins+=("${2:?"--bin needs a value"}"); shift 2 ;;
-      *) parse_auth_opt "$@" || die "submit: unknown option $1"; shift "$shift_n" ;;
+      --key) key=${2:?"--key needs a value"}; shift 2 ;;
+      --key-id) key_id=${2:?"--key-id needs a value"}; shift 2 ;;
+      --issuer) issuer=${2:?"--issuer needs a value"}; shift 2 ;;
+      *) die "submit: unknown option $1" ;;
     esac
   done
   [[ ${#bins[@]} -gt 0 ]] || die "submit: at least one --bin FILE is required"
-  build_auth submit
+  need_args submit key key_id issuer
+  [[ -f "$key" ]] || die "submit: $key does not exist"
+  need_cmd "$RCODESIGN"
+  need_cmd zip
 
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/ps-submit.XXXXXX")
-  trap 'rm -rf "$tmp"' EXIT
+  umask 077
+  TMP_WORK=$(mktemp -d "${TMPDIR:-/tmp}/ps-submit.XXXXXX")
 
-  mkdir -p "$tmp/payload"
+  mkdir -p "$TMP_WORK/payload"
   local i=0 bin parent base dest
   for bin in "${bins[@]}"; do
-    [[ -f $bin ]] || die "submit: binary $bin does not exist"
+    [[ -f "$bin" ]] || die "submit: binary $bin does not exist"
     parent=$(basename "$(cd "$(dirname "$bin")" && pwd -P)")
     base=$(basename "$bin")
-    dest="$tmp/payload/${i}-${parent}"
+    dest="$TMP_WORK/payload/${i}-${parent}"
     mkdir -p "$dest"
     cp -p "$bin" "$dest/$base"
     i=$((i + 1))
   done
 
-  ditto -c -k --keepParent "$tmp/payload" "$tmp/cli.zip"
+  (cd "$TMP_WORK" && zip -qr "$TMP_WORK/cli.zip" payload)
 
-  local out id
-  if ! out=$(xcrun notarytool submit "$tmp/cli.zip" "${auth[@]}" --no-wait --output-format json); then
-    [[ -z $out ]] || echo "$out" >&2
-    die "submit: notarytool submit failed"
+  local api_key_json="$TMP_WORK/api-key.json"
+  encode_api_key "$api_key_json" "$issuer" "$key_id" "$key"
+
+  local out=""
+  if ! out=$("$RCODESIGN" notary-submit --api-key-file "$api_key_json" "$TMP_WORK/cli.zip" 2>&1); then
+    [[ -z "$out" ]] || echo "$out" >&2
+    die "submit: rcodesign notary-submit failed"
   fi
-  id=$(json_field id <<<"$out") || {
-    [[ -z $out ]] || echo "$out" >&2
-    die "submit: no submission id in notarytool output"
-  }
+
+  local id=""
+  id=$(sed -nE 's/.*created submission ID: ([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}).*/\1/p' <<<"$out" | head -n 1)
+  if [[ -z "$id" ]]; then
+    [[ -z "$out" ]] || echo "$out" >&2
+    die "submit: no submission ID found in rcodesign notary-submit output"
+  fi
   echo "$id"
 }
 
 cmd_finish() {
-  local id= timeout=45m profile= key= key_id= issuer= shift_n
+  local id="" timeout="45m" key="" key_id="" issuer=""
   while [[ $# -gt 0 ]]; do
-    case $1 in
+    case "$1" in
       --id) id=${2:?"--id needs a value"}; shift 2 ;;
       --timeout) timeout=${2:?"--timeout needs a value"}; shift 2 ;;
-      *) parse_auth_opt "$@" || die "finish: unknown option $1"; shift "$shift_n" ;;
+      --key) key=${2:?"--key needs a value"}; shift 2 ;;
+      --key-id) key_id=${2:?"--key-id needs a value"}; shift 2 ;;
+      --issuer) issuer=${2:?"--issuer needs a value"}; shift 2 ;;
+      *) die "finish: unknown option $1" ;;
     esac
   done
-  need_args finish id
-  build_auth finish
+  need_args finish id key key_id issuer
+  [[ -f "$key" ]] || die "finish: $key does not exist"
+  need_cmd "$RCODESIGN"
 
-  local out status
-  out=$(xcrun notarytool wait "$id" "${auth[@]}" --timeout "$timeout" --output-format json) || true
-  status=$(json_field status <<<"$out" 2>/dev/null) || status=unknown
-  if [[ $status != Accepted ]]; then
-    echo "macsign.sh: finish: submission $id status is $status, not Accepted; notarytool output/log follows" >&2
-    [[ -z $out ]] || echo "$out" >&2
-    xcrun notarytool log "$id" "${auth[@]}" >&2 || true
+  local timeout_secs
+  timeout_secs=$(parse_duration_seconds "$timeout")
+  [[ "$timeout_secs" -gt 0 ]] || die "finish: --timeout must be greater than zero"
+
+  umask 077
+  TMP_WORK=$(mktemp -d "${TMPDIR:-/tmp}/ps-finish.XXXXXX")
+
+  local api_key_json="$TMP_WORK/api-key.json"
+  encode_api_key "$api_key_json" "$issuer" "$key_id" "$key"
+
+  if ! "$RCODESIGN" notary-wait --api-key-file "$api_key_json" --max-wait-seconds "$timeout_secs" "$id" >&2; then
+    echo "macsign.sh: finish: notary-wait failed for submission $id" >&2
+    "$RCODESIGN" notary-log --api-key-file "$api_key_json" "$id" >&2 || true
+    exit 1
+  fi
+
+  local log_json=""
+  if ! log_json=$("$RCODESIGN" notary-log --api-key-file "$api_key_json" "$id"); then
+    die "finish: failed to fetch notary log for submission $id"
+  fi
+
+  local status=""
+  status=$(json_status <<<"$log_json" 2>/dev/null) || status="unknown"
+  if [[ "$status" != "Accepted" ]]; then
+    echo "macsign.sh: finish: submission $id status is ${status:-unknown}, not Accepted; notary log follows" >&2
+    echo "$log_json" >&2
     exit 1
   fi
 
@@ -283,10 +249,8 @@ if [[ $# -eq 0 ]]; then
 fi
 sub=$1
 shift
-case $sub in
-  -h | --help | help) usage ;;
-  keychain-import) cmd_keychain_import "$@" ;;
-  keychain-delete) cmd_keychain_delete "$@" ;;
+case "$sub" in
+  -h|--help|help) usage ;;
   sign) cmd_sign "$@" ;;
   submit) cmd_submit "$@" ;;
   finish) cmd_finish "$@" ;;
