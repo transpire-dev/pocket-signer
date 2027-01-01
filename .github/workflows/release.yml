@@ -145,7 +145,7 @@ jobs:
 
   sign:
     needs: [build]
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     environment: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -156,6 +156,10 @@ jobs:
           VERSION: ${{ inputs.version }}
           COMMIT: ${{ inputs.commit }}
         run: deploy/release/check-inputs.sh
+      - name: Install rcodesign
+        run: |
+          deploy/release/install-rcodesign.sh --dest "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: darwin-unsigned
@@ -174,19 +178,13 @@ jobs:
           umask 077
           printf '%s' "$DEVELOPER_ID_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
           printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary-key.p8"
-      - name: Import signing identity
+      - name: Sign macOS binaries
         env:
           DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
         run: >-
-          deploy/release/macsign.sh keychain-import
+          deploy/release/macsign.sh sign
           --p12 "$RUNNER_TEMP/developer-id.p12"
           --password-env DEVELOPER_ID_P12_PASSWORD
-          --keychain "$RUNNER_TEMP/release-signing.keychain-db"
-      - name: Sign macOS binaries
-        run: >-
-          deploy/release/macsign.sh sign
-          --identity 'Developer ID Application: Transpire LLC (NKU75CHVY2)'
-          --keychain "$RUNNER_TEMP/release-signing.keychain-db"
           --bin signed/darwin-arm64/pocket-signer
           --bin signed/darwin-amd64/pocket-signer
       - name: Submit to Apple notarization
@@ -215,16 +213,13 @@ jobs:
             signed/submission-id
           if-no-files-found: error
           overwrite: true
-      - name: Delete throwaway keychain
-        if: always()
-        run: deploy/release/macsign.sh keychain-delete --keychain "$RUNNER_TEMP/release-signing.keychain-db"
       - name: Delete key files
         if: always()
         run: rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-key.p8"
 
   notarize:
     needs: sign
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     environment: release
     timeout-minutes: 200
     steps:
@@ -236,6 +231,10 @@ jobs:
           VERSION: ${{ inputs.version }}
           COMMIT: ${{ inputs.commit }}
         run: deploy/release/check-inputs.sh
+      - name: Install rcodesign
+        run: |
+          deploy/release/install-rcodesign.sh --dest "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: signed

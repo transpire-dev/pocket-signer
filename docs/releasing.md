@@ -1,6 +1,6 @@
 # Cutting a Release
 
-Host CLI releases are built, signed, notarized with Apple, attested with GitHub build provenance, and published by [`.github/workflows/release.yml`](../.github/workflows/release.yml).
+Host CLI releases are built, signed, notarized with Apple, attested with GitHub build provenance, and published entirely on Linux (`ubuntu-latest`) runners by [`.github/workflows/release.yml`](../.github/workflows/release.yml) using a SHA-256-pinned `rcodesign` (`apple-codesign` 0.29.0) binary.
 
 ## One-Time GitHub Environment Setup
 
@@ -38,13 +38,18 @@ Approve the `release` environment (runs `sign` + `notarize`), optionally downloa
 - `pocket-signer-vX.Y.Z-linux-arm64.tar.gz`
 - `SHA256SUMS`
 
-## Local Smoke Test (macOS)
+## Local Smoke Test
 
-You can test signing a locally built Go binary against your login Keychain without pushing:
+You can test signing a locally cross-compiled Go binary on Linux or macOS using the same pinned `rcodesign` release and Developer ID `.p12`:
 
 ```bash
+./deploy/release/install-rcodesign.sh --dest /tmp/ps-bin
+export PATH="/tmp/ps-bin:$PATH"
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=v0.0.0-local" -o dist/darwin-arm64/pocket-signer ./cmd/pocket-signer
-./deploy/release/macsign.sh sign \
-  --identity 'Developer ID Application: Transpire LLC (NKU75CHVY2)' \
+DEVELOPER_ID_P12_PASSWORD='...' ./deploy/release/macsign.sh sign \
+  --p12 /path/to/developer-id.p12 \
+  --password-env DEVELOPER_ID_P12_PASSWORD \
   --bin dist/darwin-arm64/pocket-signer
 ```
+
+On macOS, you can also double-check the signed binary with `codesign --verify --strict --verbose=2 dist/darwin-arm64/pocket-signer`.
