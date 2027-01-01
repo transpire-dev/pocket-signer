@@ -4,7 +4,7 @@ Host CLI releases are built, signed, notarized with Apple, attested with GitHub 
 
 ## One-Time GitHub Environment Setup
 
-Create two GitHub Environments under **Settings → Environments** in `transpire-dev/pocket-signer`:
+Create two GitHub Environments under **Settings → Environments** in `transpire-dev/pocket-signer` (restrict both environments' **Deployment branches and tags** to `main`):
 
 1. **`release`** (holds Apple signing/notarization credentials; add required reviewer approval):
    - Secrets:

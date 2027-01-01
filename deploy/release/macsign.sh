@@ -125,11 +125,11 @@ cmd_keychain_import() {
 
   if ! (
     set +x
-    security create-keychain -p "$kc_pass" "$keychain"
-    security set-keychain-settings "$keychain"
-    security unlock-keychain -p "$kc_pass" "$keychain"
-    security import "$p12" -k "$keychain" -P "${!password_env}" -T /usr/bin/codesign -T /usr/bin/security
-    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" "$keychain" >/dev/null
+    security create-keychain -p "$kc_pass" "$keychain" &&
+      security set-keychain-settings "$keychain" &&
+      security unlock-keychain -p "$kc_pass" "$keychain" &&
+      security import "$p12" -k "$keychain" -P "${!password_env}" -T /usr/bin/codesign -T /usr/bin/security &&
+      security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" "$keychain" >/dev/null
   ); then
     security delete-keychain "$keychain" 2>/dev/null || true
     die "keychain-import: could not import $p12 (verify \$$password_env and .p12 file)"
@@ -146,7 +146,7 @@ cmd_keychain_import() {
   while IFS= read -r line; do
     [[ -n $line ]] && existing+=("$line")
   done < <(list_keychains)
-  set_keychains "$keychain" "${existing[@]}"
+  set_keychains "$keychain" ${existing[@]+"${existing[@]}"}
 
   echo "$identities"
 }
@@ -160,6 +160,9 @@ cmd_keychain_delete() {
     esac
   done
   need_args keychain-delete keychain
+  if [[ ! -d "$(dirname "$keychain")" ]]; then
+    return 0
+  fi
   keychain=$(abs_path "$keychain")
 
   local keep=() line found=0
@@ -172,7 +175,7 @@ cmd_keychain_delete() {
     fi
   done < <(list_keychains)
   if ((found)); then
-    set_keychains "${keep[@]}"
+    set_keychains ${keep[@]+"${keep[@]}"}
   fi
   if [[ -e $keychain ]]; then
     security delete-keychain "$keychain"
@@ -238,9 +241,14 @@ cmd_submit() {
   ditto -c -k --keepParent "$tmp/payload" "$tmp/cli.zip"
 
   local out id
-  out=$(xcrun notarytool submit "$tmp/cli.zip" "${auth[@]}" --no-wait --output-format json) \
-    || die "submit: notarytool submit failed"
-  id=$(json_field id <<<"$out") || die "submit: no submission id in notarytool output"
+  if ! out=$(xcrun notarytool submit "$tmp/cli.zip" "${auth[@]}" --no-wait --output-format json); then
+    [[ -z $out ]] || echo "$out" >&2
+    die "submit: notarytool submit failed"
+  fi
+  id=$(json_field id <<<"$out") || {
+    [[ -z $out ]] || echo "$out" >&2
+    die "submit: no submission id in notarytool output"
+  }
   echo "$id"
 }
 
@@ -260,7 +268,8 @@ cmd_finish() {
   out=$(xcrun notarytool wait "$id" "${auth[@]}" --timeout "$timeout" --output-format json) || true
   status=$(json_field status <<<"$out" 2>/dev/null) || status=unknown
   if [[ $status != Accepted ]]; then
-    echo "macsign.sh: finish: submission $id status is $status, not Accepted; notarytool log follows" >&2
+    echo "macsign.sh: finish: submission $id status is $status, not Accepted; notarytool output/log follows" >&2
+    [[ -z $out ]] || echo "$out" >&2
     xcrun notarytool log "$id" "${auth[@]}" >&2 || true
     exit 1
   fi
