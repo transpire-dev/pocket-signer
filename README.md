@@ -4,6 +4,8 @@ An iPhone-backed SSH and short-lived certificate signer for post-quantum hybrid 
 
 Long-lived SSH private keys stay off your development machine (macOS or Linux) and live on your iPhone. Before unlocking a key, the iPhone parses the raw SSH signing payload itself (`internal/inspect`) and shows you a phone-verified breakdown of what you are signing.
 
+> **New to SSH certificates or post-quantum keys?** You're in the right place — and it's totally fair if this feels like a lot right now. Pieces that barely moved for a decade (OpenSSH, Apple's Secure Enclave, post-quantum algorithms) are all shifting at once, and Pocket Signer is only a few days old. Good, secure access should be easy to understand and safe to use without wrestling with a long setup guide. Give us a week or two if you'd rather wait for smoother installers and defaults, or jump in with the [TestFlight](https://testflight.apple.com/join/WbGUXdmr) and [macOS Setup Guide](docs/macos.md) if you don't mind early rough edges.
+
 ## Supported Algorithms
 
 | Algorithm | Wire Name | Role | iOS Private Key Storage | Signing Engine |

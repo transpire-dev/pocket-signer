@@ -4,7 +4,7 @@ This guide walks through installing the `pocket-signer` host CLI on macOS, runni
 
 ## 1. Install the iOS / iPadOS App
 
-- **TestFlight (easiest, no Xcode required):** [Join the public TestFlight](https://testflight.apple.com/join/WbGUXdmr) on your iPhone or iPad (iOS 17+; iOS 26+ hardware for Secure Enclave `ssh-mldsa87-p384`).
+- **TestFlight (easiest, no Xcode required):** [Join the public TestFlight](https://testflight.apple.com/join/WbGUXdmr) on your iPhone or iPad (iOS 17+; iOS 26+ required for `ssh-mldsa87-p384`, with Secure Enclave on supported hardware).
 - **Self-build from source:** See [ios/README.md](../ios/README.md) if you want to build with your own Apple Developer Team ID (also required if you want direct `.p8` APNs push notifications).
 
 Open Pocket Signer on your iPhone or iPad, open **Keys**, tap **+**, and create a key:
@@ -138,7 +138,7 @@ ssh-add -l
 
 ## 6. Stock macOS OpenSSH vs. Homebrew OpenSSH (`ssh-mldsa87-p384`)
 
-- **Stock macOS `/usr/bin/ssh` (OpenSSH 10.6):** supports **`ecdsa-sha2-nistp384`** (Secure Enclave), `ecdsa-sha2-nistp521`, and `ssh-mldsa44-ed25519` out of the box.
+- **Stock macOS `/usr/bin/ssh`:** supports **`ecdsa-sha2-nistp384`** (Secure Enclave) and `ecdsa-sha2-nistp521` out of the box across recent macOS releases (and `ssh-mldsa44-ed25519` on macOS 26 with OpenSSH 10.6).
 - **Homebrew OpenSSH 10.7+ (required for `ssh-mldsa87-p384`):**
 
 ```bash
