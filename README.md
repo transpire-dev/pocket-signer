@@ -19,7 +19,7 @@ Every key in the iOS app displays a badge (**Secure Enclave** vs **Keychain (Dev
 
 ## Quickstart
 
-> **Using macOS?** See the complete [macOS Setup Guide](docs/macos.md) for TestFlight install, `launchd` background LaunchAgent setup, `~/.ssh/config` wiring, Homebrew OpenSSH 10.7 (`ssh-mldsa87-p384`), and Git commit signing.
+> **Using macOS?** See the complete [macOS Setup Guide](docs/macos.md) for TestFlight install, Homebrew & `brew services` background setup, `~/.ssh/config` wiring, Homebrew OpenSSH 10.7 (`ssh-mldsa87-p384`), and Git commit signing.
 
 ### 1. Install the iOS / iPadOS App
 
@@ -30,7 +30,13 @@ Open Pocket Signer, go to **Keys**, tap **+**, and generate a key (`ssh-mldsa87-
 
 ### 2. Install or Build the Host CLI (macOS or Linux)
 
-- **Prebuilt binaries (recommended, no Go required):** Download signed & Apple-notarized macOS (`darwin-arm64`, `darwin-amd64`) or Linux (`linux-amd64`, `linux-arm64`) tarballs + `SHA256SUMS` from [GitHub Releases](https://github.com/transpire-dev/pocket-signer/releases/latest) (see [docs/macos.md](docs/macos.md#2-install-the-host-cli) for copy-paste install + `gh attestation verify` commands).
+- **Homebrew (recommended on macOS and Linuxbrew):** Installs the signed & Apple-notarized macOS binary (or Linux tarball) from [`transpire-dev/homebrew-tap`](https://github.com/transpire-dev/homebrew-tap):
+
+```bash
+brew install transpire-dev/tap/pocket-signer
+```
+
+- **Prebuilt binaries (no Homebrew or Go required):** Download signed & Apple-notarized macOS (`darwin-arm64`, `darwin-amd64`) or Linux (`linux-amd64`, `linux-arm64`) tarballs + `SHA256SUMS` from [GitHub Releases](https://github.com/transpire-dev/pocket-signer/releases/latest) (see [docs/macos.md](docs/macos.md#2-install-the-host-cli) for copy-paste install + `gh attestation verify` commands).
 - **Or install with Go (requires Go 1.27+):**
 
 ```bash
@@ -48,11 +54,17 @@ go build -o ./bin/pocket-signer-sim ./cmd/pocket-signer-sim
 
 ### 3. Start the SSH Agent
 
+If you installed via Homebrew, start the background service at login:
+
+```bash
+brew services start pocket-signer
+```
+
+Or run the agent in the foreground (on macOS without Homebrew, see [docs/macos.md](docs/macos.md#3-run-the-agent-in-the-background) for manual `launchd` setup):
+
 ```bash
 pocket-signer agent
 ```
-
-(On macOS, see [docs/macos.md](docs/macos.md#3-run-the-agent-in-the-background-launchd) to run it automatically at login via `launchd`.)
 
 By default, state lives in `~/.config/pocket-signer` (override with `--config-dir` or `$POCKET_SIGNER_CONFIG_DIR`). Point SSH at the socket via `~/.ssh/config` (`IdentityAgent ~/.config/pocket-signer/agent.sock`) or your shell:
 

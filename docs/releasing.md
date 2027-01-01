@@ -14,9 +14,12 @@ Create two GitHub Environments under **Settings → Environments** in `transpire
    - Variables:
      - `NOTARY_KEY_ID` — App Store Connect API Key ID
      - `NOTARY_ISSUER_ID` — App Store Connect Issuer UUID
-2. **`publish`** (no secrets; add required reviewer approval):
-   - Gates tagging and publishing the GitHub Release so you can inspect the `final` artifact first.
+2. **`publish`** (holds the Homebrew tap push token; add required reviewer approval):
+   - Gates tagging, publishing the GitHub Release, and updating [`transpire-dev/homebrew-tap`](https://github.com/transpire-dev/homebrew-tap) so you can inspect the `final` artifact first.
    - The `build` job fails closed if `publish` does not exist or has no `required_reviewers` rule.
+   - Secrets:
+     - `HOMEBREW_TAP_TOKEN` — GitHub fine-grained Personal Access Token scoped **only** to `transpire-dev/homebrew-tap` with `Contents: Read and write` permission.
+   - On stable releases (`vX.Y.Z`), `publish` verifies `HOMEBREW_TAP_TOKEN` is non-empty **before** pushing the git tag or creating the GitHub Release, then runs `deploy/release/update-homebrew-tap.sh` after the release is published. Prereleases (`vX.Y.Z-beta.N`) leave the Homebrew tap untouched.
 
 ## Dispatching a Release
 
@@ -37,6 +40,25 @@ Approve the `release` environment (runs `sign` + `notarize`), optionally downloa
 - `pocket-signer-vX.Y.Z-linux-amd64.tar.gz`
 - `pocket-signer-vX.Y.Z-linux-arm64.tar.gz`
 - `SHA256SUMS`
+
+For stable releases (`vX.Y.Z`), `publish` also updates `Formula/pocket-signer.rb` in `transpire-dev/homebrew-tap`.
+
+## Manually Syncing the Homebrew Tap
+
+If you ever need to seed or re-sync `transpire-dev/homebrew-tap` locally for an already-published stable release:
+
+```bash
+(
+  set -euo pipefail
+  TMP=$(mktemp -d)
+  trap 'rm -rf "$TMP"' EXIT
+  gh release download v0.1.2 -R transpire-dev/pocket-signer -p SHA256SUMS -O "$TMP/SHA256SUMS"
+  ./deploy/release/update-homebrew-tap.sh \
+    --version v0.1.2 \
+    --checksums "$TMP/SHA256SUMS" \
+    --tap-url git@github.com:transpire-dev/homebrew-tap.git
+)
+```
 
 ## Local Smoke Test
 

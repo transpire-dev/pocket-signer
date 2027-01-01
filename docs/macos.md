@@ -1,6 +1,6 @@
 # macOS Setup Guide
 
-This guide walks through installing the `pocket-signer` host CLI on macOS, running the SSH agent automatically in the background with `launchd`, pairing with the iOS / iPadOS app, and configuring SSH and Git commit signing.
+This guide walks through installing the `pocket-signer` host CLI on macOS (via Homebrew or prebuilt binaries), running the SSH agent automatically in the background, pairing with the iOS / iPadOS app, and configuring SSH and Git commit signing.
 
 ## 1. Install the iOS / iPadOS App
 
@@ -13,7 +13,23 @@ Open Pocket Signer on your iPhone or iPad, open **Keys**, tap **+**, and create 
 
 ## 2. Install the Host CLI
 
-### Option A: Prebuilt Signed & Notarized Binary (recommended, no Go required)
+### Option A: Homebrew (recommended)
+
+Install the signed and Apple-notarized release binary from [`transpire-dev/homebrew-tap`](https://github.com/transpire-dev/homebrew-tap):
+
+```bash
+brew install transpire-dev/tap/pocket-signer
+```
+
+To upgrade later:
+
+```bash
+brew upgrade pocket-signer
+```
+
+*(You can verify the Apple Developer ID signature after installing with `codesign --verify --strict --verbose=2 "$(brew --prefix)/bin/pocket-signer"`.)*
+
+### Option B: Prebuilt Signed & Notarized Binary (no Homebrew or Go required)
 
 Download the latest Apple-signed and notarized macOS tarball from [GitHub Releases](https://github.com/transpire-dev/pocket-signer/releases/latest):
 
@@ -40,7 +56,7 @@ Download the latest Apple-signed and notarized macOS tarball from [GitHub Releas
 
 Make sure `~/.local/bin` is in your `PATH` (for example `export PATH="$HOME/.local/bin:$PATH"` in `~/.zshrc`).
 
-### Option B: Install with Go (Go 1.27+)
+### Option C: Install with Go (Go 1.27+)
 
 ```bash
 brew install go
@@ -60,7 +76,43 @@ Verify `pocket-signer` is on your `PATH`:
 pocket-signer version
 ```
 
-## 3. Run the Agent in the Background (`launchd`)
+## 3. Run the Agent in the Background
+
+> **Run only one background service:** If you previously set up the manual `org.pocketsigner.agent.plist` below and are switching to `brew services`, unload and remove the manual plist first so two agents do not fight over `~/.config/pocket-signer/agent.sock`:
+>
+> ```bash
+> launchctl bootout "gui/$(id -u)" ~/Library/LaunchAgents/org.pocketsigner.agent.plist
+> rm -f ~/Library/LaunchAgents/org.pocketsigner.agent.plist
+> ```
+
+### Option A: Homebrew Services (recommended if installed via Homebrew)
+
+Start `pocket-signer agent` now and automatically at login:
+
+```bash
+brew services start pocket-signer
+```
+
+Check that the daemon is healthy:
+
+```bash
+pocket-signer status
+```
+
+Useful service management commands:
+
+```bash
+# Restart after upgrading pocket-signer or editing ~/.config/pocket-signer/config.json
+brew services restart pocket-signer
+
+# Inspect logs
+tail -f "$(brew --prefix)/var/log/pocket-signer.log"
+
+# Stop and disable at login
+brew services stop pocket-signer
+```
+
+### Option B: Manual `launchd` LaunchAgent (if installed without Homebrew)
 
 To start `pocket-signer agent` automatically at login and keep it running in the background:
 
