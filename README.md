@@ -15,6 +15,13 @@ Long-lived SSH private keys stay off your development machine (macOS or Linux) a
 
 Every key in the iOS app displays a badge (**Secure Enclave** vs **Keychain (Device-Only)**) reflecting where its private key actually resides.
 
+## Android 15 certificate client (experimental)
+
+The [Android port](android/README.md) uses hardware-backed P-384 keys and biometric
+approval to issue short-lived SSH user certificates through the existing Linux
+agent. It is certificate-only and requires Android 15 plus a suitable hardware
+Keystore and strong biometric. See its README for building and device validation.
+
 ## Quickstart
 
 ### 1. Install or Build the Host CLI (macOS or Linux)
@@ -76,7 +83,7 @@ If you are used to copying `~/.ssh/id_*.pub` into `~/.ssh/authorized_keys` on ev
 cert-authority,principals="alice" ssh-mldsa87-p384 AAAA... iPhone Primary
 ```
 
-You never touch `authorized_keys` again when you rotate laptops, add a backup key, or spin up a fresh container. Once each morning, your host generates a throwaway keypair, your iPhone stamps it for 12 hours behind Face ID, and all day `ssh` runs locally with zero phone prompts, zero push servers, and zero third-party wake-up metadata. When the 12-hour window ends, the badge expires automatically.
+You never touch `authorized_keys` again when you rotate laptops or spin up a fresh container (an independent backup CA must be enrolled separately). Once each morning, your host generates a throwaway keypair, your iPhone stamps it for 12 hours behind Face ID, and all day `ssh` runs locally with zero phone prompts, zero push servers, and zero third-party wake-up metadata. When the 12-hour window ends, the badge expires automatically.
 
 > **Where certificates do not apply:** Personal GitHub and GitLab accounts still require plain SSH public keys rather than user CA certificates (GitHub Enterprise supports SSH CAs). For those targets, Pocket Signer signs individual challenges directly with your iPhone key over the same `SSH_AUTH_SOCK` socket.
 
@@ -103,6 +110,131 @@ Approve the certificate request once on your iPhone (the app displays certificat
 This writes `~/.config/allmyram/day-key` (`0600`) and `day-key-cert.pub` (`0644`).
 
 > **Note:** Unmodified `allmyram` currently checks `CheckOwnerKeyType` for P-256 / Ed25519 owner keys until updated to accept P-384 / P-521 / ML-DSA owner keys.
+
+#### Offline Recovery CA (No Phone Required)
+
+For emergency ("break-glass") access when your Android or iOS device is lost,
+broken, or unavailable, enroll a **second, independent software CA** on your
+SSH servers. Keep its encrypted private key offline, for example on paper in
+a safe. The phone's hardware-backed key is never exported, and normal phone
+approval is not bypassed.
+
+The backup is a **CA private key**, not an SSH user certificate. An individual
+certificate expires; the CA lets you issue fresh short-lived certificates for
+new login keys even years later.
+
+**1. Create the recovery CA once**
+
+On a trusted, preferably offline computer:
+
+```bash
+umask 077
+pocket-signer cert recovery-ca \
+  --out recovery-ca \
+  --principals alice
+```
+
+Replace `alice` with the intended SSH account or principal. Choose a strong,
+distinct passphrase at the hidden terminal prompt and confirm it.
+
+| Output | Purpose |
+| :--- | :--- |
+| `recovery-ca` (0600) | Encrypted OpenSSH CA private key |
+| `recovery-ca.pub` | Public CA key for server enrollment |
+| Printed fingerprint and enrollment line | Identify and authorize the recovery CA |
+
+Ed25519 is the default (compact and widely supported); use `--type p384` for
+a P-384 CA. The command refuses to overwrite either existing output file.
+
+Print or otherwise retain the **complete encrypted private key**, including its
+PEM header and footer, and record its public fingerprint. Keep the passphrase
+separately in a secure place. Use a trusted offline printer, account for printer
+and spooler history, and avoid cloud backups, shell history, clipboard managers
+and logs. Test the restored copy before relying on it; ordinary deletion does
+not guarantee erasure of files or backups.
+
+**2. Enroll the public CA on the servers**
+
+Append the actual line printed by the command to the intended account's existing
+`~/.ssh/authorized_keys`, alongside (not instead of) the primary phone CA:
+
+```text
+restrict,pty,cert-authority,principals="alice" ssh-ed25519 AAAA... pocket-signer-recovery
+```
+
+The example key is a placeholder. This trusts the recovery CA for the named
+principal and allows a PTY while disabling forwarding and user-rc. Restrict
+each server account to its intended principals. Never deploy the CA private
+key to a server.
+
+**3. Recover access without the phone**
+
+On a trusted Linux/macOS computer, start a separate local OpenSSH agent in
+an isolated shell:
+
+```bash
+eval "$(ssh-agent -s)"
+```
+
+Restore the encrypted key to an owner-only file (0600), then mint and load a
+new temporary login identity:
+
+```bash
+pocket-signer cert recovery-mint \
+  --ca /path/to/recovery-ca \
+  --ca-fingerprint 'SHA256:REPLACE_WITH_RECORDED_FINGERPRINT' \
+  --principals alice \
+  --valid-for 1h
+
+ssh-add -L
+ssh alice@server.example.com
+```
+
+Use the recorded CA fingerprint to verify the restored key. If restoring from
+paper, use `--ca -` instead of a file: enter the passphrase at the hidden
+prompt, paste/type the encrypted PEM on stdin, end the final line with Enter
+and press Ctrl-D (EOF). No CA file is written in this mode.
+
+The command generates a fresh Ed25519 login key (or P-384 with `--type p384`),
+signs and verifies its user certificate, and adds **only the temporary certified
+login key** to the agent at `SSH_AUTH_SOCK` (or `--socket PATH`). The recovery
+CA itself never enters the agent; the ephemeral private key is never written to
+disk. No phone, pairing, network signing service, or Pocket Signer daemon
+is required for minting.
+
+Certificates default to one hour, with a permitted lifetime of 1 minute to
+12 hours (whole seconds) and a five-minute pre-issuance clock-skew allowance.
+Only PTY use is enabled, and conventional OpenSSH agents receive a lifetime
+constraint based on the remaining validity.
+
+To use the existing Pocket Signer daemon instead, explicitly pass
+`--control-socket "$HOME/.config/pocket-signer/control.sock"` to
+`cert recovery-mint` and use its SSH agent socket for login. The regular
+Pocket Signer SSH-agent interface is read-only.
+
+When finished, stop the isolated OpenSSH agent with `ssh-agent -k`.
+Certificate expiry prevents new authenticated logins but does not disconnect
+already-established SSH sessions.
+
+**4. Protect and test the backup**
+
+Anyone who obtains the private recovery CA and its passphrase can mint their
+own certificates. The CLI's lifetime limit is not enforced against someone
+who controls the CA; the server's principal and authorization policy still
+applies. If the recovery CA may be compromised, remove its public authorization
+from every server and enroll a new independent CA. The recovery CA is usable
+in software during signing, so do not restore it on a compromised computer.
+
+Run the recovery tests and perform a real recovery drill while your primary
+phone still works:
+
+```bash
+go test ./internal/cert ./cmd/pocket-signer -run TestRecovery -v
+go test ./...
+```
+
+See [the offline recovery guide](docs/recovery.md) for detailed operational
+and revocation instructions.
 
 ### 5. Headless Dry-Run with `pocket-signer-sim`
 
@@ -175,14 +307,14 @@ Configure per-device push mode on your host:
   - Native iOS 26+ `ssh-mldsa87-p384` signing uses Apple CryptoKit / Secure Enclave.
   - Adopting a formally verified constant-time ML-DSA implementation such as [`pq-code-package/mldsa-native`](https://github.com/pq-code-package/mldsa-native) for Go/C fallback paths (`ssh-mldsa44-ed25519`) is a tracked hardening milestone.
 
-## Multi-Device & YubiKey Backup ("One Key Is No Key")
+## Multi-Device, Hardware Token & Offline Recovery Backup ("One Key Is No Key")
 
 Do not copy private keys off your iPhone. Instead, enroll **two independent keys**:
 
-1. **Primary:** Your iPhone key (Face ID ergonomics for daily use).
-2. **Backup:** A hardware token (such as a YubiKey 5C PIV P-384 key) or a second iOS device running Pocket Signer.
+1. **Primary:** Your phone key (iOS or Android, with biometric approval).
+2. **Backup:** A hardware token (such as a YubiKey 5C PIV P-384 key), a second device running Pocket Signer, or an [offline recovery CA](#offline-recovery-ca-no-phone-required).
 
-Authorize **both** public keys in `authorized_keys`, SSH CA trusted-user-CA lists, or `allmyram` owner allowlists. If your phone is lost or broken:
+Authorize the primary and backup public keys in the appropriate server trust configuration. For the offline recovery CA, use the SSH certificate-authority enrollment described above. If your phone is lost or broken:
 
 1. Revoke the lost phone on your host:
    ```bash
@@ -194,14 +326,10 @@ Authorize **both** public keys in `authorized_keys`, SSH CA trusted-user-CA list
 ## Further Reading
 
 - [ios/README.md](ios/README.md) — building `PocketSignerCore.xcframework`, XcodeGen setup, `Local.xcconfig`, APNs setup, and `swift test`.
+- [docs/recovery.md](docs/recovery.md) — offline recovery CA, paper backup, emergency certificate minting, and revocation.
 - [SECURITY.md](SECURITY.md) — vulnerability reporting and threat-model scope.
 - [docs/design.md](docs/design.md) — original design notes and trade-offs.
 
 ## License
 
 Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for details.
-
-## Android
-```
-gradle -p android --no-daemon :app:assembleDebug
-```
