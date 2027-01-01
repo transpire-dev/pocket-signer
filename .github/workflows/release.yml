@@ -292,6 +292,19 @@ jobs:
           VERSION: ${{ inputs.version }}
           COMMIT: ${{ inputs.commit }}
         run: deploy/release/check-inputs.sh
+      - name: Check Homebrew tap credentials
+        if: ${{ steps.channel.outputs.latest == 'true' }}
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [[ -z ${HOMEBREW_TAP_TOKEN//[[:space:]]/} ]]; then
+            echo "::error::HOMEBREW_TAP_TOKEN secret is not set in the publish environment; configure it as docs/releasing.md says"
+            exit 1
+          fi
+          if [[ $HOMEBREW_TAP_TOKEN == *$'\n'* || $HOMEBREW_TAP_TOKEN == *$'\r'* ]]; then
+            echo "::error::HOMEBREW_TAP_TOKEN secret must not contain newline characters"
+            exit 1
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: linux
@@ -359,3 +372,9 @@ jobs:
           fi
           gh release create "$tag" --draft --verify-tag --title "pocket-signer $tag" --prerelease="$PRERELEASE" --generate-notes dist/release/*
           gh release edit "$tag" --draft=false --prerelease="$PRERELEASE" --latest="$LATEST"
+      - name: Update Homebrew tap
+        if: ${{ steps.channel.outputs.latest == 'true' }}
+        env:
+          VERSION: ${{ inputs.version }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: deploy/release/update-homebrew-tap.sh --version "$VERSION" --checksums dist/release/SHA256SUMS

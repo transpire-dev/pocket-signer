@@ -604,4 +604,33 @@ if [[ "$(printf '%s' "$got_scheme" | tr '[:upper:]' '[:lower:]')" != "basic" || 
   exit 1
 fi
 
+# release.yml publish job Homebrew wiring checks
+RELEASE_YML="${REPO_ROOT}/.github/workflows/release.yml"
+if command -v ruby >/dev/null 2>&1; then
+  ruby -ryaml -e '
+    doc = YAML.load_file(ARGV[0])
+    steps = doc.fetch("jobs").fetch("publish").fetch("steps")
+    names = steps.map { |s| s["name"] }
+    check_idx = names.index("Check Homebrew tap credentials")
+    push_idx = names.index("Push tag")
+    pub_idx = names.index("Publish GitHub Release")
+    tap_idx = names.index("Update Homebrew tap")
+
+    abort("missing Check Homebrew tap credentials step") unless check_idx
+    abort("missing Update Homebrew tap step") unless tap_idx
+    abort("Check Homebrew tap credentials must precede Push tag") unless check_idx < push_idx
+    abort("Update Homebrew tap must follow Publish GitHub Release") unless tap_idx > pub_idx
+
+    check_step = steps[check_idx]
+    tap_step = steps[tap_idx]
+    want_if = "${{ steps.channel.outputs.latest == \x27true\x27 }}"
+    abort("check step must be gated on stable releases") unless check_step["if"] == want_if
+    abort("tap step must be gated on stable releases") unless tap_step["if"] == want_if
+    abort("check step must read HOMEBREW_TAP_TOKEN") unless check_step.dig("env", "HOMEBREW_TAP_TOKEN") == "${{ secrets.HOMEBREW_TAP_TOKEN }}"
+    abort("check step must reject newline characters in HOMEBREW_TAP_TOKEN") unless check_step["run"].to_s.include?("\\n") && check_step["run"].to_s.include?("\\r")
+    abort("tap step must read HOMEBREW_TAP_TOKEN") unless tap_step.dig("env", "HOMEBREW_TAP_TOKEN") == "${{ secrets.HOMEBREW_TAP_TOKEN }}"
+    abort("tap step must invoke update-homebrew-tap.sh") unless tap_step["run"].to_s.include?("deploy/release/update-homebrew-tap.sh")
+  ' "$RELEASE_YML"
+fi
+
 echo "OK: deploy/release script tests passed."
