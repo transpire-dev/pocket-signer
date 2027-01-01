@@ -79,9 +79,35 @@ func Extensions() []ExtensionInfo {
 }
 
 func applyCertExtensions(parsed *crypto.ParsedCert, summary *Summary) {
+	baseKind := summary.Kind
 	for _, ext := range compiledExtensions {
-		if ext.InspectCert != nil {
-			ext.InspectCert(parsed, summary)
+		if ext.InspectCert == nil {
+			continue
+		}
+		prevHighRisk := summary.HighRisk
+		prevWarnings := append([]string(nil), summary.Warnings...)
+
+		ext.InspectCert(parsed, summary)
+
+		// Extensions may only strengthen, never weaken, core security invariants.
+		summary.Kind = baseKind
+		if prevHighRisk {
+			summary.HighRisk = true
+		}
+		if len(prevWarnings) > 0 {
+			present := make(map[string]struct{}, len(summary.Warnings))
+			for _, w := range summary.Warnings {
+				present[w] = struct{}{}
+			}
+			var restored []string
+			for _, w := range prevWarnings {
+				if _, ok := present[w]; !ok {
+					restored = append(restored, w)
+				}
+			}
+			if len(restored) > 0 {
+				summary.Warnings = append(restored, summary.Warnings...)
+			}
 		}
 	}
 }

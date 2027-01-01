@@ -94,6 +94,8 @@ func TestInspectAllmyramDayKeyCertificates(t *testing.T) {
 			{"host", ssh.HostCert, "allmyram day key", []string{"allmyram-day-key"}, false},
 			{"extra principal", ssh.UserCert, "allmyram day key", []string{"allmyram-day-key", "alice"}, false},
 			{"wrong principal", ssh.UserCert, "allmyram day key", []string{"day-key"}, false},
+			{"case-variant spoofed ID", ssh.UserCert, "Allmyram day key", []string{"root"}, false},
+			{"padded spoofed ID", ssh.UserCert, " allmyram day key ", []string{"root"}, false},
 			{"unrestricted", ssh.UserCert, "allmyram day key", nil, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -136,6 +138,58 @@ func TestInspectAllmyramDayKeyCertificates(t *testing.T) {
 					t.Fatal("unexpected day key highlight")
 				}
 			})
+		}
+	})
+
+	t.Run("day key with core warning stays high risk without highlight", func(t *testing.T) {
+		otherCA := mustGenerateKey(t, crypto.AlgoP384)
+		payload := mustBuildCertToSign(t, crypto.CertParams{
+			SubjectPubBlob:  subjEd.PublicBlob,
+			CAPubBlob:       caP384.PublicBlob,
+			CertType:        ssh.UserCert,
+			KeyID:           "allmyram day key",
+			ValidPrincipals: []string{"allmyram-day-key"},
+			ValidAfter:      validAfter,
+			ValidBefore:     validAfter.Add(24 * time.Hour),
+		})
+		s := Inspect(payload, otherCA.Algorithm, otherCA.Fingerprint)
+		if s.Kind != KindSSHCertificate || !s.HighRisk || len(s.Warnings) == 0 {
+			t.Fatalf("expected core CA mismatch warning + HighRisk, got %+v", s)
+		}
+		if s.Title == "Sign allmyram day key certificate" || s.Subtitle != "" {
+			t.Fatalf("expected day key highlight suppressed on core warning, got title=%q subtitle=%q", s.Title, s.Subtitle)
+		}
+
+		// Build an inverted-validity certificate payload directly (bypassing
+		// BuildCertToSign's client-side check) as a hostile host could send.
+		subjKey, err := ssh.ParsePublicKey(subjEd.PublicBlob)
+		if err != nil {
+			t.Fatalf("ParsePublicKey subject: %v", err)
+		}
+		caKey, err := ssh.ParsePublicKey(caP384.PublicBlob)
+		if err != nil {
+			t.Fatalf("ParsePublicKey CA: %v", err)
+		}
+		cert := &ssh.Certificate{
+			Nonce:           make([]byte, 32),
+			Key:             subjKey,
+			Serial:          1,
+			CertType:        ssh.UserCert,
+			KeyId:           "allmyram day key",
+			ValidPrincipals: []string{"allmyram-day-key"},
+			ValidAfter:      uint64(validAfter.Unix()),
+			ValidBefore:     uint64(validAfter.Unix()),
+			SignatureKey:    caKey,
+		}
+		inverted := cert.Marshal()
+		// Strip the trailing empty signature length prefix (4 zero bytes) to obtain toSign bytes.
+		invertedToSign := inverted[:len(inverted)-4]
+		s2 := Inspect(invertedToSign, caP384.Algorithm, caP384.Fingerprint)
+		if s2.Kind != KindSSHCertificate || !s2.HighRisk || len(s2.Warnings) == 0 {
+			t.Fatalf("expected inverted validity warning + HighRisk, got %+v", s2)
+		}
+		if s2.Title == "Sign allmyram day key certificate" || s2.Subtitle != "" {
+			t.Fatalf("expected day key highlight suppressed on inverted validity, got title=%q subtitle=%q", s2.Title, s2.Subtitle)
 		}
 	})
 }

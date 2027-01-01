@@ -726,7 +726,7 @@ func buildAllmyramSinkPayload(ownerBlob []byte, signed uint64, nodeKey []byte) [
 
 func TestE2EAllmyramWirePayloads(t *testing.T) {
 	algos := []string{crypto.AlgoP384, crypto.AlgoMLDSA44Ed25519, crypto.AlgoMLDSA87P384}
-	env := setupE2E(t, algos)
+	env := setupPairedAgent(t, algos)
 
 	clientKP, err := crypto.GenerateKey(crypto.AlgoEd25519)
 	if err != nil {

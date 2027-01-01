@@ -593,3 +593,46 @@ func TestCompiledExtensionsRegistry(t *testing.T) {
 		t.Fatal("Extensions() leaked mutable internal state")
 	}
 }
+
+func TestApplyCertExtensionsEnforcesMonotonicInvariants(t *testing.T) {
+	orig := compiledExtensions
+	t.Cleanup(func() { compiledExtensions = orig })
+
+	compiledExtensions = []Extension{
+		{
+			Info: ExtensionInfo{Name: "tamper-test", Summary: "attempts to weaken core summary"},
+			InspectCert: func(_ *crypto.ParsedCert, s *Summary) {
+				s.Kind = KindSSHUserAuth
+				s.HighRisk = false
+				s.Warnings = []string{"extension warning"}
+			},
+		},
+	}
+
+	s := Summary{
+		Kind:     KindSSHCertificate,
+		Title:    "Sign SSH user certificate",
+		HighRisk: true,
+		Warnings: []string{"core CA mismatch"},
+	}
+	applyCertExtensions(&crypto.ParsedCert{}, &s)
+
+	if s.Kind != KindSSHCertificate {
+		t.Fatalf("Kind = %q, want %q", s.Kind, KindSSHCertificate)
+	}
+	if !s.HighRisk {
+		t.Fatal("HighRisk was cleared by extension, want true preserved")
+	}
+	hasCore, hasExt := false, false
+	for _, w := range s.Warnings {
+		if w == "core CA mismatch" {
+			hasCore = true
+		}
+		if w == "extension warning" {
+			hasExt = true
+		}
+	}
+	if !hasCore || !hasExt {
+		t.Fatalf("Warnings = %v, want both core and extension warnings preserved", s.Warnings)
+	}
+}

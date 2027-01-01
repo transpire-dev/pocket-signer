@@ -111,11 +111,11 @@ func inspectAllmyramDayCert(parsed *crypto.ParsedCert, summary *Summary) {
 			summary.Title = "Sign allmyram day key certificate"
 			summary.Subtitle = allmyramDayKeyID
 		}
-	} else if parsed.KeyID == allmyramDayKeyID {
+	} else if strings.EqualFold(strings.TrimSpace(parsed.KeyID), allmyramDayKeyID) {
 		summary.Warnings = append(summary.Warnings, "The key ID claims an allmyram day key but the certificate must be a user certificate solely for allmyram-day-key")
 		summary.HighRisk = true
 	}
-	if summary.HighRisk && summary.Subtitle == allmyramDayKeyID {
+	if summary.HighRisk && strings.EqualFold(strings.TrimSpace(summary.Subtitle), allmyramDayKeyID) {
 		summary.Subtitle = ""
 	}
 }
