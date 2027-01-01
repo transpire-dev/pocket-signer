@@ -642,10 +642,19 @@ func TestCertMintRejectsAllmyramFlags(t *testing.T) {
 func TestE2EAllmyramRenewal(t *testing.T) {
 	bin := os.Getenv("ALLMYRAM_BIN")
 	if bin == "" {
-		t.Skip("set ALLMYRAM_BIN to a P-384 capable allmyram binary")
+		t.Skip("set ALLMYRAM_BIN to an allmyram binary with hybrid owner support")
 	}
-	env := setupE2E(t, []string{crypto.AlgoP384})
-	ca := env.keys[crypto.AlgoP384]
+	for _, algo := range []string{crypto.AlgoP384, crypto.AlgoMLDSA87P384} {
+		t.Run(algo, func(t *testing.T) {
+			checkAllmyramRenewal(t, bin, algo)
+		})
+	}
+}
+
+func checkAllmyramRenewal(t *testing.T, bin, algo string) {
+	t.Helper()
+	env := setupE2E(t, []string{algo})
+	ca := env.keys[algo]
 	config := filepath.Join(env.dir, "allmyram", "client.json")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
