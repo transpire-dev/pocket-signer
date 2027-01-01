@@ -4,10 +4,14 @@
 package cert
 
 import (
+	"bytes"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"os"
 	"strings"
@@ -51,7 +55,7 @@ func RecoveryPrincipals(raw string) ([]string, error) {
 	return principals, nil
 }
 
-func recoveryAlgo(name string) (string, error) {
+func recoverySubjectAlgo(name string) (string, error) {
 	switch name {
 	case "ed25519", crypto.AlgoEd25519:
 		return crypto.AlgoEd25519, nil
@@ -60,6 +64,29 @@ func recoveryAlgo(name string) (string, error) {
 	default:
 		return "", errors.New("recovery: key type must be ed25519 or p384")
 	}
+}
+
+// RecoveryCAAlgo validates new recovery CA types. Legacy Ed25519 CAs
+// remain restorable so upgrading cannot strand an existing backup.
+func RecoveryCAAlgo(name string) (string, error) {
+	switch name {
+	case "p384", crypto.AlgoP384:
+		return crypto.AlgoP384, nil
+	case "mldsa44-ed25519", crypto.AlgoMLDSA44Ed25519:
+		return crypto.AlgoMLDSA44Ed25519, nil
+	case "mldsa87-p384", crypto.AlgoMLDSA87P384:
+		return crypto.AlgoMLDSA87P384, nil
+	default:
+		return "", errors.New("recovery: CA key type must be p384, mldsa44-ed25519, or mldsa87-p384")
+	}
+}
+
+func validRestoredCAType(algo string) error {
+	if algo == crypto.AlgoEd25519 {
+		return nil
+	}
+	_, err := RecoveryCAAlgo(algo)
+	return err
 }
 
 // RecoveryCA contains only public details of a newly generated CA.
@@ -83,7 +110,7 @@ func GenerateRecoveryCA(path, keyType, principalsRaw string, passphrase []byte) 
 	if err != nil {
 		return nil, err
 	}
-	algo, err := recoveryAlgo(keyType)
+	algo, err := RecoveryCAAlgo(keyType)
 	if err != nil {
 		return nil, err
 	}
@@ -155,11 +182,14 @@ func ReadRecoveryCA(r io.Reader, passphrase []byte) (ssh.Signer, error) {
 	if len(pem) > maxRecoveryKeySize {
 		return nil, errors.New("recovery: CA key too large")
 	}
-	signer, err := ssh.ParsePrivateKeyWithPassphrase(pem, passphrase)
+	signer, err := crypto.ParseEncryptedPrivateKeyPEM(pem, passphrase)
 	if err != nil {
 		return nil, fmt.Errorf("recovery: decrypt CA: %w", err)
 	}
-	if _, err := recoveryAlgo(signer.PublicKey().Type()); err != nil {
+	if err := validRestoredCAType(signer.PublicKey().Type()); err != nil {
+		if closer, ok := signer.(io.Closer); ok {
+			_ = closer.Close()
+		}
 		return nil, err
 	}
 	return signer, nil
@@ -171,16 +201,16 @@ func MintRecoveryUserCert(ca ssh.Signer, keyType, principalsRaw, expectedFingerp
 	if ca == nil {
 		return nil, errors.New("recovery: CA signer is required")
 	}
-	if _, err := recoveryAlgo(ca.PublicKey().Type()); err != nil {
+	if err := validRestoredCAType(ca.PublicKey().Type()); err != nil {
 		return nil, err
 	}
-	if expectedFingerprint != "" && ssh.FingerprintSHA256(ca.PublicKey()) != expectedFingerprint {
+	if expectedFingerprint != "" && crypto.FingerprintSHA256(ca.PublicKey().Marshal()) != expectedFingerprint {
 		return nil, errors.New("recovery: restored CA does not match expected fingerprint")
 	}
 	if validFor < time.Minute || validFor > MaxRecoveryValidFor || validFor%time.Second != 0 {
 		return nil, fmt.Errorf("recovery: lifetime must be whole seconds between 1m and %s", MaxRecoveryValidFor)
 	}
-	algo, err := recoveryAlgo(keyType)
+	algo, err := recoverySubjectAlgo(keyType)
 	if err != nil {
 		return nil, err
 	}
@@ -207,13 +237,15 @@ func LoadRecoveryAgent(socketPath string, minted *MintedCert) error {
 	if minted == nil {
 		return errors.New("recovery: missing minted certificate")
 	}
-	pub, err := ssh.ParsePublicKey(minted.CertBlob)
-	if err != nil {
-		return fmt.Errorf("recovery: parse certificate: %w", err)
+	if crypto.FingerprintSHA256(minted.CAPubBlob) != minted.CAFingerprint {
+		return errors.New("recovery: certificate CA fingerprint mismatch")
 	}
-	certificate, ok := pub.(*ssh.Certificate)
-	if !ok || certificate.CertType != ssh.UserCert {
-		return errors.New("recovery: expected SSH user certificate")
+	parsed, err := crypto.VerifyCert(minted.CertBlob, minted.CAPubBlob, time.Now())
+	if err != nil {
+		return fmt.Errorf("recovery: verify certificate: %w", err)
+	}
+	if parsed.CertType != ssh.UserCert || !parsed.ValidBefore.Equal(minted.ValidBefore) {
+		return errors.New("recovery: expected SSH user certificate with matching validity")
 	}
 	raw, err := ssh.ParseRawPrivateKey(minted.PrivatePEM)
 	if err != nil {
@@ -224,6 +256,14 @@ func LoadRecoveryAgent(socketPath string, minted *MintedCert) error {
 		defer clear(k)
 	case *ed25519.PrivateKey:
 		defer clear(*k)
+	}
+	signer, err := ssh.NewSignerFromKey(raw)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(signer.PublicKey().Marshal(), parsed.SubjectPubBlob) ||
+		!bytes.Equal(minted.PublicBlob, parsed.SubjectPubBlob) {
+		return errors.New("recovery: certificate and subject private key do not match")
 	}
 
 	conn, err := net.DialTimeout("unix", socketPath, 5*time.Second)
@@ -238,13 +278,118 @@ func LoadRecoveryAgent(socketPath string, minted *MintedCert) error {
 	if lifetime < 1 || lifetime > MaxRecoveryValidFor/time.Second {
 		return errors.New("recovery: invalid or expired agent identity lifetime")
 	}
-	if err := sshagent.NewClient(conn).Add(sshagent.AddedKey{
-		PrivateKey:   raw,
-		Certificate:  certificate,
-		Comment:      RecoveryKeyID,
-		LifetimeSecs: uint32(lifetime),
-	}); err != nil {
-		return fmt.Errorf("recovery: add certificate to ssh-agent (if using Pocket Signer, specify --control-socket instead): %w", err)
+	// Preserve the native Go agent path whenever it supports this certificate.
+	if pub, parseErr := ssh.ParsePublicKey(minted.CertBlob); parseErr == nil {
+		certificate, ok := pub.(*ssh.Certificate)
+		if !ok {
+			return errors.New("recovery: expected SSH user certificate")
+		}
+		if err := sshagent.NewClient(conn).Add(sshagent.AddedKey{
+			PrivateKey:   raw,
+			Certificate:  certificate,
+			Comment:      RecoveryKeyID,
+			LifetimeSecs: uint32(lifetime),
+		}); err != nil {
+			return fmt.Errorf("recovery: add certificate to ssh-agent (if using Pocket Signer, specify --control-socket instead): %w", err)
+		}
+		return nil
+	}
+	caAlgo, _, err := crypto.ParsePublicKeyBlob(minted.CAPubBlob)
+	if err != nil {
+		return err
+	}
+	if caAlgo != crypto.AlgoMLDSA44Ed25519 && caAlgo != crypto.AlgoMLDSA87P384 {
+		return errors.New("recovery: standard SSH parser rejected non-hybrid certificate")
+	}
+	// Go's SSH parser does not understand every hybrid CA wire name.
+	// Encode the ordinary SSH_AGENTC_ADD_ID_CONSTRAINED certificate
+	// request directly, passing the already verified certificate unchanged.
+	// The agent must understand the hybrid CA signature, even when the
+	// ephemeral subject key is classical.
+	req, err := recoveryAgentRequest(raw, parsed.CertAlgo, minted.CertBlob, uint32(lifetime))
+	if err != nil {
+		return err
+	}
+	defer clear(req)
+	var length [4]byte
+	binary.BigEndian.PutUint32(length[:], uint32(len(req)))
+	if n, err := conn.Write(length[:]); err != nil {
+		return err
+	} else if n != len(length) {
+		return io.ErrShortWrite
+	}
+	if n, err := conn.Write(req); err != nil {
+		return err
+	} else if n != len(req) {
+		return io.ErrShortWrite
+	}
+	if _, err := io.ReadFull(conn, length[:]); err != nil {
+		return err
+	}
+	if binary.BigEndian.Uint32(length[:]) != 1 {
+		return errors.New("recovery: unexpected SSH agent response length")
+	}
+	var reply [1]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil {
+		return err
+	}
+	if reply[0] != 6 { // SSH_AGENT_SUCCESS
+		return errors.New("recovery: ssh-agent rejected certificate (check hybrid support or explicitly use --control-socket)")
 	}
 	return nil
+}
+
+// recoveryAgentRequest follows the OpenSSH agent protocol and the same
+// certificate layouts used by golang.org/x/crypto/ssh/agent. Only a
+// conventional ephemeral private key is encoded here, never the CA.
+func recoveryAgentRequest(raw any, certAlgo string, certBlob []byte, lifetime uint32) ([]byte, error) {
+	if lifetime == 0 {
+		return nil, errors.New("recovery: agent identity must expire")
+	}
+	var fields []byte
+	switch k := raw.(type) {
+	case *ecdsa.PrivateKey:
+		if certAlgo != ssh.CertAlgoECDSA384v01 {
+			return nil, errors.New("recovery: expected a P-384 certificate")
+		}
+		fields = ssh.Marshal(struct {
+			Type    string
+			Cert    []byte
+			D       *big.Int
+			Comment string
+		}{
+			Type:    certAlgo,
+			Cert:    certBlob,
+			D:       k.D,
+			Comment: RecoveryKeyID,
+		})
+	case ed25519.PrivateKey:
+		if certAlgo != ssh.CertAlgoED25519v01 || len(k) != ed25519.PrivateKeySize {
+			return nil, errors.New("recovery: expected an Ed25519 certificate")
+		}
+		fields = ssh.Marshal(struct {
+			Type    string
+			Cert    []byte
+			Pub     []byte
+			Priv    []byte
+			Comment string
+		}{
+			Type:    certAlgo,
+			Cert:    certBlob,
+			Pub:     k[ed25519.SeedSize:],
+			Priv:    k,
+			Comment: RecoveryKeyID,
+		})
+	case *ed25519.PrivateKey:
+		return recoveryAgentRequest(ed25519.PrivateKey(*k), certAlgo, certBlob, lifetime)
+	default:
+		return nil, fmt.Errorf("recovery: unsupported ephemeral agent key %T", raw)
+	}
+	defer clear(fields)
+	req := make([]byte, 0, 1+len(fields)+5)
+	req = append(req, 25) // SSH_AGENTC_ADD_ID_CONSTRAINED
+	req = append(req, fields...)
+	req = append(req, 1) // SSH_AGENT_CONSTRAIN_LIFETIME
+	req = binary.BigEndian.AppendUint32(req, lifetime)
+	return req, nil
 }

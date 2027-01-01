@@ -64,10 +64,10 @@ func cmdRecoveryCA(args []string, stdout, stderr io.Writer, prompt recoveryPassp
 	fs := flag.NewFlagSet("cert recovery-ca", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	out := fs.String("out", "", "encrypted CA private key file (public key written to PATH.pub)")
-	keyType := fs.String("type", "ed25519", "CA key type: ed25519 or p384")
+	keyType := fs.String("type", "p384", "CA key type: p384, mldsa44-ed25519, or mldsa87-p384")
 	principals := fs.String("principals", "", "comma-separated literal account principals for server enrollment")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: pocket-signer cert recovery-ca --out PATH --principals alice [--type ed25519|p384]")
+		fmt.Fprintln(stderr, "Usage: pocket-signer cert recovery-ca --out PATH --principals alice [--type p384|mldsa44-ed25519|mldsa87-p384]")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -77,6 +77,9 @@ func cmdRecoveryCA(args []string, stdout, stderr io.Writer, prompt recoveryPassp
 		return errors.New("recovery-ca requires --out PATH and --principals LIST, with no positional arguments")
 	}
 	if _, err := cert.RecoveryPrincipals(*principals); err != nil {
+		return err
+	}
+	if _, err := cert.RecoveryCAAlgo(*keyType); err != nil {
 		return err
 	}
 	for _, path := range []string{*out, *out + ".pub"} {
@@ -165,6 +168,10 @@ func cmdRecoveryMint(args []string, stdin io.Reader, stdout, stderr io.Writer, p
 	clear(pass)
 	if err != nil {
 		return err
+	}
+
+	if closer, ok := ca.(io.Closer); ok {
+		defer closer.Close()
 	}
 
 	minted, err := cert.MintRecoveryUserCert(ca, *keyType, *principals, *expectedFP, *validFor)

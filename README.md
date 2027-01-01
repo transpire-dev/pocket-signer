@@ -143,8 +143,11 @@ distinct passphrase at the hidden terminal prompt and confirm it.
 | `recovery-ca.pub` | Public CA key for server enrollment |
 | Printed fingerprint and enrollment line | Identify and authorize the recovery CA |
 
-Ed25519 is the default (compact and widely supported); use `--type p384` for
-a P-384 CA. The command refuses to overwrite either existing output file.
+P-384 is the default (broad OpenSSH compatibility). Alternative CA types:
+`--type mldsa44-ed25519` (OpenSSH 10.6+, experimental/opt-in on 10.6) and
+`--type mldsa87-p384` (OpenSSH 10.7+). Standalone Ed25519 CA generation is
+no longer offered; existing Ed25519 backups still restore normally.
+The command refuses to overwrite either existing output file.
 
 Print or otherwise retain the **complete encrypted private key**, including its
 PEM header and footer, and record its public fingerprint. Keep the passphrase
@@ -159,7 +162,7 @@ Append the actual line printed by the command to the intended account's existing
 `~/.ssh/authorized_keys`, alongside (not instead of) the primary phone CA:
 
 ```text
-restrict,pty,cert-authority,principals="alice" ssh-ed25519 AAAA... pocket-signer-recovery
+restrict,pty,cert-authority,principals="alice" ecdsa-sha2-nistp384 AAAA... pocket-signer-recovery
 ```
 
 The example key is a placeholder. This trusts the recovery CA for the named
@@ -200,7 +203,11 @@ signs and verifies its user certificate, and adds **only the temporary certified
 login key** to the agent at `SSH_AUTH_SOCK` (or `--socket PATH`). The recovery
 CA itself never enters the agent; the ephemeral private key is never written to
 disk. No phone, pairing, network signing service, or Pocket Signer daemon
-is required for minting.
+is required for minting. For hybrid CAs, the OpenSSH client, agent and server
+must understand the CA signature; also check the server's
+`CASignatureAlgorithms`. The classical subject key is independent of the CA
+type and is not itself post-quantum secure. Hybrid recovery backups use
+encrypted OpenSSH PEM (bcrypt/aes256-ctr) and are larger than P-384 backups.
 
 Certificates default to one hour, with a permitted lifetime of 1 minute to
 12 hours (whole seconds) and a five-minute pre-issuance clock-skew allowance.

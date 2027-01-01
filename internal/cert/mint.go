@@ -4,6 +4,7 @@
 package cert
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -64,6 +65,7 @@ type MintAllmyramOptions struct {
 
 // MintedCert holds a newly minted ephemeral SSH user certificate and keypair.
 type MintedCert struct {
+	CAPubBlob         []byte
 	SubjectAlgo       string
 	PrivateEnvelope   []byte
 	PrivatePEM        []byte
@@ -340,6 +342,7 @@ func mintUserCertWithCA(req mintRequest, caPubBlob []byte, sign func([]byte) (*s
 
 	clearPriv = false
 	return &MintedCert{
+		CAPubBlob:         bytes.Clone(caPubBlob),
 		SubjectAlgo:       req.subjectAlgo,
 		PrivateEnvelope:   kp.PrivateEnvelope,
 		PrivatePEM:        privPEM,

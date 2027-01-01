@@ -287,11 +287,14 @@ func MarshalPrivateKeyPEM(algo string, envelope []byte, comment string) ([]byte,
 	return pem.EncodeToMemory(block), nil
 }
 
-// MarshalPrivateKeyPEMWithPassphrase encodes a conventional SSH private key
+// MarshalPrivateKeyPEMWithPassphrase encodes an SSH private key
 // in the standard passphrase-encrypted OpenSSH format.
 func MarshalPrivateKeyPEMWithPassphrase(algo string, envelope []byte, comment string, passphrase []byte) ([]byte, error) {
 	if len(passphrase) == 0 {
 		return nil, errors.New("private key passphrase is required")
+	}
+	if algo == AlgoMLDSA44Ed25519 || algo == AlgoMLDSA87P384 {
+		return marshalHybridPrivateKeyPEM(algo, envelope, comment, passphrase)
 	}
 	priv, cleanup, err := parsePrivateKeyFromEnvelope(algo, envelope)
 	if err != nil {

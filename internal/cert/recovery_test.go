@@ -5,6 +5,7 @@ package cert_test
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +19,7 @@ import (
 )
 
 func TestRecoveryCAAndCertificate(t *testing.T) {
-	for _, keyType := range []string{"ed25519", "p384"} {
+	for _, keyType := range []string{"p384", "mldsa44-ed25519", "mldsa87-p384"} {
 		t.Run(keyType, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "backup-ca")
 			pass := []byte("a test-only long recovery passphrase")
@@ -56,22 +57,30 @@ func TestRecoveryCAAndCertificate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pub, _, _, _, err := ssh.ParseAuthorizedKey(pubText)
-			if err != nil || !bytes.Equal(pub.Marshal(), ca.PublicKey().Marshal()) {
+			if closer, ok := ca.(io.Closer); ok {
+				defer closer.Close()
+			}
+			pub := ca.PublicKey()
+			wantLine, err := crypto.FormatAuthorizedKey(pub.Marshal(), cert.RecoveryKeyID)
+			if err != nil || strings.TrimSpace(string(pubText)) != wantLine {
 				t.Fatalf("public/private mismatch: %v", err)
 			}
-			if info.Fingerprint != ssh.FingerprintSHA256(pub) {
+			wantAlgo, err := cert.RecoveryCAAlgo(keyType)
+			if err != nil || pub.Type() != wantAlgo {
+				t.Fatalf("unexpected CA algorithm: %q, %v", pub.Type(), err)
+			}
+			if info.Fingerprint != crypto.FingerprintSHA256(pub.Marshal()) {
 				t.Fatal("fingerprint mismatch")
 			}
-			if _, err := cert.MintRecoveryUserCert(ca, keyType, "alice", "SHA256:wrong", time.Hour); err == nil {
+			if _, err := cert.MintRecoveryUserCert(ca, "p384", "alice", "SHA256:wrong", time.Hour); err == nil {
 				t.Fatal("wrong recovery CA fingerprint accepted")
 			}
 			for _, ttl := range []time.Duration{0, -time.Hour, 30 * time.Second, 13 * time.Hour, time.Minute + time.Millisecond} {
-				if _, err := cert.MintRecoveryUserCert(ca, keyType, "alice", info.Fingerprint, ttl); err == nil {
+				if _, err := cert.MintRecoveryUserCert(ca, "p384", "alice", info.Fingerprint, ttl); err == nil {
 					t.Fatalf("invalid lifetime %s accepted", ttl)
 				}
 			}
-			minted, err := cert.MintRecoveryUserCert(ca, keyType, "alice", info.Fingerprint, time.Hour)
+			minted, err := cert.MintRecoveryUserCert(ca, "p384", "alice", info.Fingerprint, time.Hour)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -100,7 +109,7 @@ func TestRecoveryCAAndCertificate(t *testing.T) {
 			if bytes.Equal(parsed.SubjectPubBlob, pub.Marshal()) {
 				t.Fatal("CA used as the login key")
 			}
-			another, err := cert.MintRecoveryUserCert(ca, keyType, "alice", info.Fingerprint, time.Hour)
+			another, err := cert.MintRecoveryUserCert(ca, "p384", "alice", info.Fingerprint, time.Hour)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -130,13 +139,13 @@ func TestRecoveryRejectsUnsafeEnrollment(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ca")
 	pass := []byte("test-only passphrase")
-	if _, err := cert.GenerateRecoveryCA(path, "ed25519", "alice", nil); err == nil {
+	if _, err := cert.GenerateRecoveryCA(path, "p384", "alice", nil); err == nil {
 		t.Fatal("accepted empty passphrase")
 	}
 	if err := os.WriteFile(path+".pub", []byte("existing"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cert.GenerateRecoveryCA(path, "ed25519", "alice", pass); err == nil {
+	if _, err := cert.GenerateRecoveryCA(path, "p384", "alice", pass); err == nil {
 		t.Fatal("overwrote an existing public key")
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -148,5 +157,41 @@ func TestRecoveryRejectsUnsafeEnrollment(t *testing.T) {
 	}
 	if _, err := cert.ReadRecoveryCA(strings.NewReader(strings.Repeat("x", 65537)), pass); err == nil {
 		t.Fatal("accepted oversized key")
+	}
+}
+
+// Existing Ed25519 backups must remain usable after removing this generation
+// option. The user should never lose emergency access due to an upgrade.
+func TestRecoveryLegacyEd25519(t *testing.T) {
+	pass := []byte("legacy test passphrase")
+	path := filepath.Join(t.TempDir(), "backup-ca")
+	if _, err := cert.GenerateRecoveryCA(path, "ed25519", "alice", pass); err == nil {
+		t.Fatal("new standalone Ed25519 CA accepted")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("rejected CA generation created a file: %v", err)
+	}
+	kp, err := crypto.GenerateKey(crypto.AlgoEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(kp.PrivateEnvelope)
+	pem, err := crypto.MarshalPrivateKeyPEMWithPassphrase(kp.Algorithm, kp.PrivateEnvelope, cert.RecoveryKeyID, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(pem)
+	ca, err := cert.ReadRecoveryCA(bytes.NewReader(pem), pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	minted, err := cert.MintRecoveryUserCert(ca, "ed25519", "alice", kp.Fingerprint, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(minted.PrivateEnvelope)
+	defer clear(minted.PrivatePEM)
+	if _, err := crypto.VerifyCert(minted.CertBlob, kp.PublicBlob, time.Now()); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -24,12 +24,21 @@ pocket-signer cert recovery-ca --out recovery-ca --principals alice
 Choose and confirm a strong, distinct passphrase at the hidden terminal prompt.
 Use the actual SSH account name (or a server-configured principal) instead of
 `alice`. Multiple literal principals can be comma-separated. The default CA
-is Ed25519, which is compact and widely supported. For ECDSA P-384 use
-`--type p384`.
+is ECDSA P-384 (`--type p384`), which is widely supported. For a hybrid
+post-quantum CA, use `--type mldsa44-ed25519` (OpenSSH 10.6+, experimental
+and opt-in on 10.6) or `--type mldsa87-p384` (OpenSSH 10.7+).
+Standalone Ed25519 can no longer be generated as a recovery CA, but existing
+Ed25519 CA backups are still accepted by recovery-mint. The subject key type
+of recovery-mint is independent of the CA type and remains Ed25519 or P-384.
+
+Check `ssh -Q key` on your recovery client and effective
+`sshd -T | grep casignaturealgorithms` on the server before enrolling a
+hybrid CA. The local OpenSSH agent must also support the hybrid CA inside the
+certificate. Hybrid CA PEM backups are larger, so test any paper copy.
 
 The command creates:
 
-* `recovery-ca` (0600, encrypted OpenSSH private key)
+* `recovery-ca` (0600, encrypted OpenSSH private key; hybrid format uses bcrypt and AES-256-CTR)
 * `recovery-ca.pub` (public key; no secret)
 * A fingerprint and a ready-to-enroll `authorized_keys` line on stdout
 
@@ -51,7 +60,7 @@ Append the exact line printed by the command to the intended account's existing
 `~/.ssh/authorized_keys` on each server, in addition to the phone CA entry:
 
 ```text
-restrict,pty,cert-authority,principals="alice" ssh-ed25519 AAAA... pocket-signer-recovery
+restrict,pty,cert-authority,principals="alice" ecdsa-sha2-nistp384 AAAA... pocket-signer-recovery
 ```
 
 The example key is only a placeholder. Use the actual public key. The server
@@ -150,4 +159,6 @@ go test ./...
 The recovery tests include encryption and wrong-password checks, no-overwrite
 behavior, fingerprint checks, invalid principals/lifetimes, fresh subject keys,
 certificate verification and an integration test against the actual OpenSSH
-agent when `ssh-agent` is installed.
+agent when `ssh-agent` is installed. Hybrid interoperability tests detect
+support via `ssh -Q key` and skip unsupported algorithms. Run the tests on
+OpenSSH 10.7+ to exercise both hybrids.

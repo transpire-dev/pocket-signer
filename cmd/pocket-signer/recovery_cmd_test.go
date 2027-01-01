@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -17,11 +18,33 @@ import (
 	sshagent "golang.org/x/crypto/ssh/agent"
 
 	"github.com/transpire-dev/pocket-signer/internal/cert"
+	"github.com/transpire-dev/pocket-signer/internal/crypto"
 )
 
 // Test the CLI and the actual OpenSSH agent protocol. No network access or
 // paired phone is required. The test only uses freshly generated test keys.
 func TestRecoveryCLIWithOpenSSHAgent(t *testing.T) {
+	for _, caType := range []string{"p384", "mldsa44-ed25519", "mldsa87-p384"} {
+		t.Run(caType, func(t *testing.T) {
+			if caType != "p384" {
+				sshBin, err := exec.LookPath("ssh")
+				if err != nil {
+					t.Skip("ssh not installed")
+				}
+				out, err := exec.Command(sshBin, "-Q", "key").Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains("\n"+string(out), "\nssh-"+caType+"\n") {
+					t.Skipf("OpenSSH does not support %s", caType)
+				}
+			}
+			testRecoveryCLIWithOpenSSHAgent(t, caType)
+		})
+	}
+}
+
+func testRecoveryCLIWithOpenSSHAgent(t *testing.T, caType string) {
 	bin, err := exec.LookPath("ssh-agent")
 	if err != nil {
 		t.Skip("ssh-agent not installed")
@@ -63,7 +86,12 @@ func TestRecoveryCLIWithOpenSSHAgent(t *testing.T) {
 
 	path := filepath.Join(dir, "recovery-ca")
 	var output, stderr bytes.Buffer
-	if err := cmdRecoveryCA([]string{"--out", path, "--principals", "alice"}, &output, &stderr, prompt); err != nil {
+	args := []string{"--out", path, "--principals", "alice"}
+	// Exercise the P-384 default as well as both explicit hybrid types.
+	if caType != "p384" {
+		args = append(args, "--type", caType)
+	}
+	if err := cmdRecoveryCA(args, &output, &stderr, prompt); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(output.String(), "cert-authority") || strings.Contains(output.String(), "PRIVATE KEY") {
@@ -73,15 +101,32 @@ func TestRecoveryCLIWithOpenSSHAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ca, _, _, _, err := ssh.ParseAuthorizedKey(pubBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
 	encrypted, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer clear(encrypted)
+	pass, err := prompt(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := cert.ReadRecoveryCA(bytes.NewReader(encrypted), pass)
+	clear(pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closer, ok := ca.(io.Closer); ok {
+		defer closer.Close()
+	}
+	caPub := ca.PublicKey().Marshal()
+	wantAlgo, err := cert.RecoveryCAAlgo(caType)
+	if err != nil || ca.PublicKey().Type() != wantAlgo {
+		t.Fatalf("unexpected CA algorithm: %q, %v", ca.PublicKey().Type(), err)
+	}
+	wantLine, err := crypto.FormatAuthorizedKey(caPub, cert.RecoveryKeyID)
+	if err != nil || strings.TrimSpace(string(pubBytes)) != wantLine {
+		t.Fatalf("CA public key differs: %v", err)
+	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +134,7 @@ func TestRecoveryCLIWithOpenSSHAgent(t *testing.T) {
 	for _, keyType := range []string{"ed25519", "p384"} {
 		output.Reset()
 		err = cmdRecoveryMint([]string{
-			"--ca", "-", "--ca-fingerprint", ssh.FingerprintSHA256(ca),
+			"--ca", "-", "--ca-fingerprint", crypto.FingerprintSHA256(caPub),
 			"--principals", "alice", "--type", keyType, "--valid-for", "2m",
 		}, bytes.NewReader(encrypted), &output, &stderr, prompt)
 		if err != nil {
@@ -99,36 +144,23 @@ func TestRecoveryCLIWithOpenSSHAgent(t *testing.T) {
 		if err != nil || len(keys) != 1 {
 			t.Fatalf("expected exactly one certified identity, got %d: %v", len(keys), err)
 		}
-		pub, err := ssh.ParsePublicKey(keys[0].Blob)
+		parsed, err := crypto.VerifyCert(keys[0].Blob, caPub, time.Now())
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("agent does not hold a verified certificate: %v", err)
 		}
-		certificate, ok := pub.(*ssh.Certificate)
-		if !ok {
-			t.Fatal("agent holds raw key instead of certified identity")
-		}
-		if !bytes.Equal(certificate.SignatureKey.Marshal(), ca.Marshal()) {
-			t.Fatal("wrong CA")
-		}
-		if certificate.KeyId != cert.RecoveryKeyID {
-			t.Fatalf("unexpected key ID %s", certificate.KeyId)
-		}
-		checker := ssh.CertChecker{}
-		if err := checker.CheckCert("alice", certificate); err != nil {
-			t.Fatalf("invalid certificate: %v", err)
-		}
-		if err := checker.CheckCert("bob", certificate); err == nil {
-			t.Fatal("wrong principal accepted")
+		if parsed.CertType != ssh.UserCert || parsed.KeyID != cert.RecoveryKeyID ||
+			len(parsed.ValidPrincipals) != 1 || parsed.ValidPrincipals[0] != "alice" {
+			t.Fatal("wrong recovery certificate")
 		}
 		message := []byte("test agent signature")
-		sig, err := client.Sign(certificate, message)
+		sig, err := client.Sign(keys[0], message)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := certificate.Key.Verify(message, sig); err != nil {
+		if err := crypto.VerifySignature(parsed.SubjectPubBlob, message, sig); err != nil {
 			t.Fatalf("bad subject signature: %v", err)
 		}
-		if err := client.Remove(certificate); err != nil {
+		if err := client.Remove(keys[0]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -156,4 +188,10 @@ func TestRecoveryCLIInvalidArguments(t *testing.T) {
 	if err := cmdRecoveryCA([]string{"--out", filepath.Join(t.TempDir(), "ca"), "--principals", "alice,*"}, &out, &stderr, prompt); err == nil {
 		t.Fatal("accepted wildcard principal")
 	}
+	for _, algo := range []string{"ed25519", "ssh-ed25519", "bogus"} {
+		if err := cmdRecoveryCA([]string{"--out", filepath.Join(t.TempDir(), "ca"), "--principals", "alice", "--type", algo}, &out, &stderr, prompt); err == nil {
+			t.Fatalf("unsupported recovery CA type %q accepted", algo)
+		}
+	}
+
 }
