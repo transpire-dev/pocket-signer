@@ -203,6 +203,7 @@ Authorize **both** public keys in `authorized_keys` or SSH CA trusted-user-CA li
 - [docs/macos.md](docs/macos.md) — complete macOS setup guide (TestFlight, `launchd` LaunchAgent, `IdentityAgent`, OpenSSH 10.7, Git commit signing).
 - [ios/README.md](ios/README.md) — building `PocketSignerCore.xcframework`, XcodeGen setup, `Local.xcconfig`, APNs setup, and `swift test`.
 - [docs/extensions.md](docs/extensions.md) — compiled-in payload and certificate inspection extensions (including `allmyram`).
+- [CHANGELOG.md](CHANGELOG.md) — release history and notable changes.
 - [SECURITY.md](SECURITY.md) — vulnerability reporting and threat-model scope.
 - [docs/design.md](docs/design.md) — original design notes and trade-offs.
 
