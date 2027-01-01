@@ -281,14 +281,22 @@ func startAutoApprover(ctx context.Context, t *testing.T, eng *signer.Engine, ma
 				return
 			}
 			for _, v := range views {
+				// Decouple in-flight decision RPCs from pollCtx: once the daemon
+				// receives SubmitDecisionRequest it immediately unblocks the SSH
+				// agent caller, which calls stopPoll() before SubmitDecisionResponse
+				// finishes returning to the phone.
+				decisionCtx, cancelDecision := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 				if inspectFn != nil {
 					if err := inspectFn(v); err != nil {
-						_ = eng.Reject(ctx, macID, v.Challenge.RequestID, err.Error())
+						_ = eng.Reject(decisionCtx, macID, v.Challenge.RequestID, err.Error())
+						cancelDecision()
 						errCh <- err
 						return
 					}
 				}
-				if err := eng.Approve(ctx, macID, v.Challenge.RequestID); err != nil {
+				err := eng.Approve(decisionCtx, macID, v.Challenge.RequestID)
+				cancelDecision()
+				if err != nil {
 					errCh <- fmt.Errorf("Approve(%s): %w", v.Challenge.RequestID, err)
 					return
 				}
