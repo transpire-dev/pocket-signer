@@ -90,7 +90,11 @@ type keyInfo struct {
 func setupE2E(t *testing.T, algos []string) *e2eEnv {
 	t.Helper()
 	requireOpenSSH(t)
+	return setupPairedAgent(t, algos)
+}
 
+func setupPairedAgent(t *testing.T, algos []string) *e2eEnv {
+	t.Helper()
 	dir := shortTempDir(t)
 	configDir := filepath.Join(dir, "mac")
 	phoneDir := filepath.Join(dir, "phone")
@@ -653,7 +657,7 @@ func TestE2EAllmyramRenewal(t *testing.T) {
 
 func checkAllmyramRenewal(t *testing.T, bin, algo string) {
 	t.Helper()
-	env := setupE2E(t, []string{algo})
+	env := setupPairedAgent(t, []string{algo})
 	ca := env.keys[algo]
 	config := filepath.Join(env.dir, "allmyram", "client.json")
 	ctx, cancel := context.WithCancel(t.Context())
