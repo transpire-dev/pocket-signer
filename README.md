@@ -17,13 +17,24 @@ Every key in the iOS app displays a badge (**Secure Enclave** vs **Keychain (Dev
 
 ## Quickstart
 
-### 1. Install or Build the Host CLI (macOS or Linux)
+> **Using macOS?** See the complete [macOS Setup Guide](docs/macos.md) for TestFlight install, `launchd` background LaunchAgent setup, `~/.ssh/config` wiring, Homebrew OpenSSH 10.7 (`ssh-mldsa87-p384`), and Git commit signing.
 
-Install with Go:
+### 1. Install the iOS / iPadOS App
+
+- **Public TestFlight (easiest, no Xcode required):** [Join TestFlight](https://testflight.apple.com/join/WbGUXdmr) on iPhone or iPad.
+- **Or self-build from source** with your own Apple Developer Team ID (also required for direct `.p8` APNs push): see [ios/README.md](ios/README.md).
+
+Open Pocket Signer, go to **Keys**, tap **+**, and generate a key (`ssh-mldsa87-p384` for OpenSSH 10.7+, or `ecdsa-sha2-nistp384` for broad compatibility with current servers).
+
+### 2. Install or Build the Host CLI (macOS or Linux)
+
+Install with Go (requires Go 1.27+):
 
 ```bash
 go install github.com/transpire-dev/pocket-signer/cmd/pocket-signer@latest
 ```
+
+Make sure `$(go env GOPATH)/bin` (default `~/go/bin`) is in your `PATH`, or copy the binary to `~/.local/bin/pocket-signer`.
 
 Or build from a local checkout (including the headless simulator):
 
@@ -32,13 +43,15 @@ go build -o ./bin/pocket-signer ./cmd/pocket-signer
 go build -o ./bin/pocket-signer-sim ./cmd/pocket-signer-sim
 ```
 
-### 2. Start the SSH Agent
+### 3. Start the SSH Agent
 
 ```bash
-./bin/pocket-signer agent
+pocket-signer agent
 ```
 
-By default, state lives in `~/.config/pocket-signer` (override with `--config-dir` or `$POCKET_SIGNER_CONFIG_DIR`). Point your shell at the printed socket:
+(On macOS, see [docs/macos.md](docs/macos.md#3-run-the-agent-in-the-background-launchd) to run it automatically at login via `launchd`.)
+
+By default, state lives in `~/.config/pocket-signer` (override with `--config-dir` or `$POCKET_SIGNER_CONFIG_DIR`). Point SSH at the socket via `~/.ssh/config` (`IdentityAgent ~/.config/pocket-signer/agent.sock`) or your shell:
 
 ```bash
 export SSH_AUTH_SOCK=~/.config/pocket-signer/agent.sock
@@ -47,21 +60,21 @@ export SSH_AUTH_SOCK=~/.config/pocket-signer/agent.sock
 You can inspect daemon health and cached keys at any time:
 
 ```bash
-./bin/pocket-signer status
-./bin/pocket-signer keys
+pocket-signer status
+pocket-signer keys
 ```
 
-### 3. Pair Your iPhone
+### 4. Pair Your iPhone or iPad
 
-Build and install the iOS app following [ios/README.md](ios/README.md), generate a key in the **Keys** tab, then run on your macOS or Linux host:
+Run on your macOS or Linux host:
 
 ```bash
-./bin/pocket-signer pair --name "Work Laptop"
+pocket-signer pair --name "Work Laptop"
 ```
 
-Scan the terminal QR code (or paste the printed `pocketsigner://pair?...` URI) in the iOS app's **Macs** tab. Public keys are cached locally on the host so `ssh-add -l` and SSH key negotiation never wake the phone.
+Scan the terminal QR code (or paste the printed `pocketsigner://pair?...` URI) in the Pocket Signer app's **Macs** tab (or right-hand **Macs** panel on landscape iPad). Public keys are cached locally on the host so `ssh-add -l` and SSH key negotiation never wake the phone.
 
-### 4. Recommended Workflow: Daily Short-Lived Certificates
+### 5. Recommended Workflow: Daily Short-Lived Certificates
 
 #### How Short-Lived Certificates Work (vs. Copying Public Keys Everywhere)
 
@@ -84,7 +97,7 @@ You never touch `authorized_keys` again when you rotate laptops, add a backup ke
 
 ```bash
 # Standard OpenSSH user certificate (default 12h lifetime, P-384 subject key)
-./bin/pocket-signer cert mint \
+pocket-signer cert mint \
   --principals "$USER" \
   --type p384 \
   --valid-for 12h \
@@ -94,7 +107,7 @@ You never touch `authorized_keys` again when you rotate laptops, add a backup ke
 
 Approve the certificate request once on your iPhone (the app displays certificate type, key ID, principals, serial, and exact validity window). With `--load-agent`, `pocket-signer agent` serves the ephemeral key + certificate locally in RAM until it expires.
 
-### 5. Headless Dry-Run with `pocket-signer-sim`
+### 6. Headless Dry-Run with `pocket-signer-sim`
 
 You can exercise the full pairing, inspection, signing, and certificate workflow locally without an iPhone:
 
@@ -117,18 +130,20 @@ You can exercise the full pairing, inspection, signing, and certificate workflow
 
 iOS suspends background apps aggressively. Push notifications are strictly optional and **never contain challenges, hostnames, keys, or signatures**—only a minimal wake-up ping with a `request_id` deep link (`pocketsigner://approve?req=<id>`).
 
+> **TestFlight note:** Pocket Signer runs no hosted push relay server. Public TestFlight users should use `--mode none` (daily short-lived certificates), `--mode ntfy`, or `--mode webhook`. Direct APNs `.p8` requires self-building with your own Apple Developer Team ID ([ios/README.md](ios/README.md)).
+
 Configure per-device push mode on your host:
 
 ```bash
 # Default: no push (pull manually or use daily short-lived certs)
-./bin/pocket-signer devices set-push <device-id> --mode none
+pocket-signer devices set-push <device-id> --mode none
 
 # ntfy (public or self-hosted)
-./bin/pocket-signer devices set-push <device-id> --mode ntfy \
+pocket-signer devices set-push <device-id> --mode ntfy \
   --ntfy-url https://ntfy.example.com/my-topic \
   --ntfy-token "$NTFY_TOKEN"
 
-# Direct APNs with your own Apple Developer .p8 key
+# Direct APNs with your own Apple Developer .p8 key (self-built app only)
 # First configure "apns" in ~/.config/pocket-signer/config.json:
 #   "apns": {
 #     "team_id": "YOUR_TEAM_ID",
@@ -137,16 +152,16 @@ Configure per-device push mode on your host:
 #     "bundle_id": "com.yourdomain.pocketsigner",
 #     "sandbox": true
 #   }
-./bin/pocket-signer devices set-push <device-id> --mode apns \
+pocket-signer devices set-push <device-id> --mode apns \
   --apns-token <device-token-hex>
 
 # Generic HTTPS webhook
-./bin/pocket-signer devices set-push <device-id> --mode webhook \
+pocket-signer devices set-push <device-id> --mode webhook \
   --webhook-url https://hooks.example.com/wake \
   --webhook-token "$WEBHOOK_TOKEN"
 
 # Send a test wake-up notification
-./bin/pocket-signer push test <device-id>
+pocket-signer push test <device-id>
 ```
 
 ## Security Model
@@ -176,13 +191,14 @@ Authorize **both** public keys in `authorized_keys` or SSH CA trusted-user-CA li
 
 1. Revoke the lost phone on your host:
    ```bash
-   ./bin/pocket-signer devices list
-   ./bin/pocket-signer devices revoke <device-id>
+   pocket-signer devices list
+   pocket-signer devices revoke <device-id>
    ```
 2. Log in with your backup key and remove the lost phone's public key from remote servers / CA configs.
 
 ## Further Reading
 
+- [docs/macos.md](docs/macos.md) — complete macOS setup guide (TestFlight, `launchd` LaunchAgent, `IdentityAgent`, OpenSSH 10.7, Git commit signing).
 - [ios/README.md](ios/README.md) — building `PocketSignerCore.xcframework`, XcodeGen setup, `Local.xcconfig`, APNs setup, and `swift test`.
 - [docs/extensions.md](docs/extensions.md) — compiled-in payload and certificate inspection extensions (including `allmyram`).
 - [SECURITY.md](SECURITY.md) — vulnerability reporting and threat-model scope.
