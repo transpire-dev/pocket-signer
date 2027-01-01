@@ -13,11 +13,12 @@ permissions:
 
 jobs:
   license:
-    name: License headers
+    name: License headers & release scripts
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - run: ./scripts/check-license-headers.sh
+      - run: ./deploy/release/test_release_scripts.sh
 
   go:
     name: Go (${{ matrix.os }})

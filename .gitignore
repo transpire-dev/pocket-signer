@@ -2,6 +2,7 @@
 .build/
 bin/
 build/
+dist/
 *.xcframework
 ios/Local.xcconfig
 ios/PocketSigner.xcodeproj

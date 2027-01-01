@@ -1,0 +1,362 @@
+# Copyright 2027 Gavin Carothers
+# SPDX-License-Identifier: Apache-2.0
+
+name: Release
+run-name: Release ${{ inputs.version }} at ${{ inputs.commit }}
+
+# Dispatched manually on main with the exact version and commit SHA:
+#   gh workflow run release.yml --ref main -f version=vX.Y.Z -f commit="$(git rev-parse origin/main)"
+#
+# Security boundaries mirror transpire-dev/allmyram:
+#   - `build` holds no signing secrets and builds with Go module cache disabled.
+#   - `sign` and `notarize` run in the `release` environment (Developer ID .p12 +
+#     App Store Connect notary API key, owner approval required).
+#   - `publish` runs in the `publish` environment (no Apple secrets, owner approval
+#     required so the signed `final` artifact can be inspected before tagging and
+#     publishing the GitHub Release).
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Unused release tag, vX.Y.Z or vX.Y.Z-beta.N'
+        type: string
+        required: true
+      commit:
+        description: 'Full 40-char SHA of the commit on main to release'
+        type: string
+        required: true
+      bad_notary_key:
+        description: 'Test failure path: submit with notary key ID INVALID and publish nothing'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Check inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: deploy/release/check-inputs.sh
+      - name: Check ref and tag unused
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ $GITHUB_REF != refs/heads/main ]]; then
+            echo "::error::a release must run on main, not $GITHUB_REF"
+            exit 1
+          fi
+          if ! tags=$(git ls-remote --tags origin "refs/tags/$VERSION"); then
+            echo "::error::git ls-remote origin failed"
+            exit 1
+          fi
+          if [[ -n $tags ]]; then
+            echo "::error::tag $VERSION already exists on GitHub; a version is used once"
+            exit 1
+          fi
+      - name: Check that publish waits for approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! rules=$(gh api "repos/$GITHUB_REPOSITORY/environments/publish" --jq '[.protection_rules[].type] | join(" ")' 2>"$RUNNER_TEMP/environment.err"); then
+            cat "$RUNNER_TEMP/environment.err" >&2
+            err=$(head -n 1 "$RUNNER_TEMP/environment.err")
+            if grep -q 'HTTP 404' "$RUNNER_TEMP/environment.err"; then
+              echo "::error::GitHub found no publish environment ($err); create it as docs/releasing.md says"
+            else
+              echo "::error::could not read the publish environment: $err"
+            fi
+            exit 1
+          fi
+          if [[ " $rules " != *" required_reviewers "* ]]; then
+            echo "::error::the publish environment has no required reviewer; add one as docs/releasing.md says"
+            exit 1
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          # Signed release bytes must not come from a restored cache.
+          cache: false
+      - name: Check license headers and release scripts
+        run: |
+          ./scripts/check-license-headers.sh
+          ./deploy/release/test_release_scripts.sh
+      - name: Vet
+        run: |
+          go vet ./...
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./...
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go vet ./...
+      - name: Test
+        run: go test -race ./...
+      - name: Build host binaries
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          ldflags="-s -w -X main.version=${VERSION}"
+          mkdir -p dist/darwin-arm64 dist/darwin-amd64 dist/linux-amd64 dist/linux-arm64
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$ldflags" -o dist/darwin-arm64/pocket-signer ./cmd/pocket-signer
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "$ldflags" -o dist/darwin-amd64/pocket-signer ./cmd/pocket-signer
+          CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build -trimpath -ldflags "$ldflags" -o dist/linux-amd64/pocket-signer  ./cmd/pocket-signer
+          CGO_ENABLED=0 GOOS=linux  GOARCH=arm64 go build -trimpath -ldflags "$ldflags" -o dist/linux-arm64/pocket-signer  ./cmd/pocket-signer
+      - name: Verify binary version and clean tree
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          got=$(dist/linux-amd64/pocket-signer version | head -n 1)
+          if [[ $got != "pocket-signer $VERSION" ]]; then
+            echo "::error::dist/linux-amd64/pocket-signer version says '$got', want 'pocket-signer $VERSION'"
+            exit 1
+          fi
+          for bin in dist/darwin-arm64/pocket-signer dist/darwin-amd64/pocket-signer dist/linux-amd64/pocket-signer dist/linux-arm64/pocket-signer; do
+            go version -m "$bin" >/dev/null
+          done
+          status=$(git status --porcelain)
+          if [[ -n $status ]]; then
+            echo "::error::build left checkout dirty: $(head -n 1 <<<"$status")"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linux
+          path: |
+            dist/linux-amd64/pocket-signer
+            dist/linux-arm64/pocket-signer
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: darwin-unsigned
+          path: |
+            dist/darwin-arm64/pocket-signer
+            dist/darwin-amd64/pocket-signer
+          if-no-files-found: error
+          overwrite: true
+
+  sign:
+    needs: [build]
+    runs-on: macos-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: deploy/release/check-inputs.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: darwin-unsigned
+          path: signed
+      - name: Restore permissions
+        run: chmod 755 signed/darwin-arm64/pocket-signer signed/darwin-amd64/pocket-signer
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Write signing keys
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+        run: |
+          umask 077
+          printf '%s' "$DEVELOPER_ID_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary-key.p8"
+      - name: Import signing identity
+        env:
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: >-
+          deploy/release/macsign.sh keychain-import
+          --p12 "$RUNNER_TEMP/developer-id.p12"
+          --password-env DEVELOPER_ID_P12_PASSWORD
+          --keychain "$RUNNER_TEMP/release-signing.keychain-db"
+      - name: Sign macOS binaries
+        run: >-
+          deploy/release/macsign.sh sign
+          --identity 'Developer ID Application: Transpire LLC (NKU75CHVY2)'
+          --keychain "$RUNNER_TEMP/release-signing.keychain-db"
+          --bin signed/darwin-arm64/pocket-signer
+          --bin signed/darwin-amd64/pocket-signer
+      - name: Submit to Apple notarization
+        env:
+          NOTARY_KEY_ID: ${{ inputs.bad_notary_key && 'INVALID' || vars.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ vars.NOTARY_ISSUER_ID }}
+        run: |
+          id=$(deploy/release/macsign.sh submit \
+            --bin signed/darwin-arm64/pocket-signer \
+            --bin signed/darwin-amd64/pocket-signer \
+            --key "$RUNNER_TEMP/notary-key.p8" \
+            --key-id "$NOTARY_KEY_ID" \
+            --issuer "$NOTARY_ISSUER_ID")
+          if [[ -z $id ]]; then
+            echo "::error::macsign.sh submit printed no submission ID"
+            exit 1
+          fi
+          echo "submission $id"
+          printf '%s\n' "$id" > signed/submission-id
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed
+          path: |
+            signed/darwin-arm64/pocket-signer
+            signed/darwin-amd64/pocket-signer
+            signed/submission-id
+          if-no-files-found: error
+          overwrite: true
+      - name: Delete throwaway keychain
+        if: always()
+        run: deploy/release/macsign.sh keychain-delete --keychain "$RUNNER_TEMP/release-signing.keychain-db"
+      - name: Delete key files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-key.p8"
+
+  notarize:
+    needs: sign
+    runs-on: macos-latest
+    environment: release
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: deploy/release/check-inputs.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: signed
+          path: ${{ runner.temp }}/signed
+      - name: Write notary key
+        env:
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary-key.p8"
+      - name: Wait for Apple notarization
+        env:
+          NOTARY_KEY_ID: ${{ vars.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ vars.NOTARY_ISSUER_ID }}
+        run: >-
+          deploy/release/macsign.sh finish
+          --id "$(cat "$RUNNER_TEMP/signed/submission-id")"
+          --key "$RUNNER_TEMP/notary-key.p8"
+          --key-id "$NOTARY_KEY_ID"
+          --issuer "$NOTARY_ISSUER_ID"
+          --timeout 3h
+      - name: Stage notarized macOS binaries
+        run: |
+          mkdir -p final/darwin-arm64 final/darwin-amd64
+          cp "$RUNNER_TEMP/signed/darwin-arm64/pocket-signer" final/darwin-arm64/pocket-signer
+          cp "$RUNNER_TEMP/signed/darwin-amd64/pocket-signer" final/darwin-amd64/pocket-signer
+          chmod 755 final/darwin-arm64/pocket-signer final/darwin-amd64/pocket-signer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: final
+          path: final/
+          if-no-files-found: error
+          overwrite: true
+      - name: Delete notary key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/notary-key.p8"
+
+  publish:
+    needs: [build, notarize]
+    if: ${{ !inputs.bad_notary_key }}
+    runs-on: ubuntu-latest
+    environment: publish
+    concurrency:
+      group: publish-${{ inputs.version }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check inputs
+        id: channel
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: deploy/release/check-inputs.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: linux
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: final
+          path: dist
+      - name: Package tarballs and SHA256SUMS
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          chmod 755 \
+            dist/darwin-arm64/pocket-signer \
+            dist/darwin-amd64/pocket-signer \
+            dist/linux-amd64/pocket-signer \
+            dist/linux-arm64/pocket-signer
+          deploy/release/package.sh "$VERSION" dist/release
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: |
+            dist/release/pocket-signer-${{ inputs.version }}-darwin-arm64.tar.gz
+            dist/release/pocket-signer-${{ inputs.version }}-darwin-amd64.tar.gz
+            dist/release/pocket-signer-${{ inputs.version }}-linux-amd64.tar.gz
+            dist/release/pocket-signer-${{ inputs.version }}-linux-arm64.tar.gz
+      - name: Push tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! tags=$(git ls-remote --tags origin "refs/tags/$VERSION"); then
+            echo "::error::git ls-remote origin failed"
+            exit 1
+          fi
+          if [[ -n $tags ]]; then
+            git fetch -q --no-tags origin "refs/tags/$VERSION:refs/tags/$VERSION"
+            at=$(git rev-parse "refs/tags/$VERSION^{commit}")
+            if [[ $at != "$GITHUB_SHA" ]]; then
+              echo "::error::tag $VERSION is already on GitHub at $at, not this run's commit $GITHUB_SHA"
+              exit 1
+            fi
+            echo "tag $VERSION is already on GitHub at this run's commit $GITHUB_SHA"
+          else
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              tag -a "$VERSION" -m "pocket-signer $VERSION" "$GITHUB_SHA"
+            git push origin "refs/tags/$VERSION"
+          fi
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          PRERELEASE: ${{ steps.channel.outputs.prerelease }}
+          LATEST: ${{ steps.channel.outputs.latest }}
+        run: |
+          tag=$VERSION
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>"$RUNNER_TEMP/view.err"); then
+            if [[ $draft == true ]]; then
+              gh release delete "$tag" --yes
+            else
+              echo "::error::release $tag is already published"
+              exit 1
+            fi
+          elif ! grep -q 'release not found' "$RUNNER_TEMP/view.err"; then
+            cat "$RUNNER_TEMP/view.err" >&2
+            exit 1
+          fi
+          gh release create "$tag" --draft --verify-tag --title "pocket-signer $tag" --prerelease="$PRERELEASE" --generate-notes dist/release/*
+          gh release edit "$tag" --draft=false --prerelease="$PRERELEASE" --latest="$LATEST"
