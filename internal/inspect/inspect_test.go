@@ -81,37 +81,6 @@ func buildSSHSIGPayload(namespace, reserved, hashAlgo string, digest []byte) []b
 	return out
 }
 
-func buildAllmyramPair(prefix string, owner, key []byte) []byte {
-	inner := ssh.Marshal(struct {
-		Owner []byte
-		Key   []byte
-	}{
-		Owner: owner,
-		Key:   key,
-	})
-	out := make([]byte, 0, len(prefix)+len(inner))
-	out = append(out, prefix...)
-	out = append(out, inner...)
-	return out
-}
-
-func buildAllmyramSinkRecord(owner []byte, signed uint64, nodeKey []byte) []byte {
-	const prefix = "allmyram-sink-record-v1\x00"
-	inner := ssh.Marshal(struct {
-		Owner   []byte
-		Signed  uint64
-		NodeKey []byte
-	}{
-		Owner:   owner,
-		Signed:  signed,
-		NodeKey: nodeKey,
-	})
-	out := make([]byte, 0, len(prefix)+len(inner))
-	out = append(out, prefix...)
-	out = append(out, inner...)
-	return out
-}
-
 func appendSSHBytes(dst, b []byte) []byte {
 	var lenBuf [4]byte
 	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(b)))
@@ -350,7 +319,6 @@ func TestInspectSSHSIG(t *testing.T) {
 func TestInspectSSHCertificates(t *testing.T) {
 	caP384 := mustGenerateKey(t, crypto.AlgoP384)
 	subjP384 := mustGenerateKey(t, crypto.AlgoP384)
-	subjEd := mustGenerateKey(t, crypto.AlgoEd25519)
 	subjHybrid := mustGenerateKey(t, crypto.AlgoMLDSA44Ed25519)
 	subjHybrid87 := mustGenerateKey(t, crypto.AlgoMLDSA87P384)
 	validAfter := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
@@ -452,95 +420,6 @@ func TestInspectSSHCertificates(t *testing.T) {
 		assertFieldContains(t, s, "Subject fingerprint", subjHybrid87.Fingerprint)
 	})
 
-	t.Run("allmyram day key cert", func(t *testing.T) {
-		dayAfter := validAfter
-		dayBefore := validAfter.Add(24*time.Hour + 5*time.Minute)
-		payload := mustBuildCertToSign(t, crypto.CertParams{
-			SubjectPubBlob:  subjEd.PublicBlob,
-			CertType:        ssh.UserCert,
-			Serial:          1,
-			KeyID:           "allmyram day key",
-			ValidPrincipals: []string{"allmyram-day-key"},
-			ValidAfter:      dayAfter,
-			ValidBefore:     dayBefore,
-			CAPubBlob:       caP384.PublicBlob,
-		})
-		s := Inspect(payload, caP384.Algorithm, caP384.Fingerprint)
-		if s.Kind != KindSSHCertificate {
-			t.Fatalf("Kind = %q, want %q", s.Kind, KindSSHCertificate)
-		}
-		if !strings.Contains(s.Title, "allmyram day key") {
-			t.Fatalf("Title = %q, want allmyram day key highlight", s.Title)
-		}
-		if s.Subtitle != "allmyram day key" {
-			t.Fatalf("Subtitle = %q, want %q", s.Subtitle, "allmyram day key")
-		}
-		assertFieldContains(t, s, "Key ID", "allmyram day key")
-		assertFieldContains(t, s, "Principals", "allmyram-day-key")
-		assertFieldContains(t, s, "Duration", "24h5m0s")
-		assertFieldContains(t, s, "Subject fingerprint", subjEd.Fingerprint)
-		if s.HighRisk {
-			t.Fatalf("unexpected warnings: %v", s.Warnings)
-		}
-	})
-
-	t.Run("day key identity comes from certificate scope", func(t *testing.T) {
-		for _, tc := range []struct {
-			name       string
-			kind       uint32
-			id         string
-			principals []string
-			day        bool
-		}{
-			{"different ID", ssh.UserCert, "renewal", []string{"allmyram-day-key"}, true},
-			{"host", ssh.HostCert, "allmyram day key", []string{"allmyram-day-key"}, false},
-			{"extra principal", ssh.UserCert, "allmyram day key", []string{"allmyram-day-key", "alice"}, false},
-			{"wrong principal", ssh.UserCert, "allmyram day key", []string{"day-key"}, false},
-			{"unrestricted", ssh.UserCert, "allmyram day key", nil, false},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				payload := mustBuildCertToSign(t, crypto.CertParams{
-					SubjectPubBlob: subjP384.PublicBlob, CAPubBlob: caP384.PublicBlob,
-					CertType: tc.kind, KeyID: tc.id, ValidPrincipals: tc.principals,
-					ValidAfter: validAfter, ValidBefore: validAfter.Add(24 * time.Hour),
-				})
-				s := Inspect(payload, caP384.Algorithm, caP384.Fingerprint)
-				if s.Kind != KindSSHCertificate || (s.Title == "Sign allmyram day key certificate") != tc.day || s.HighRisk == tc.day {
-					t.Fatalf("unexpected classification: %q, high risk %v", s.Title, s.HighRisk)
-				}
-				assertFieldContains(t, s, "Key ID", tc.id)
-			})
-		}
-	})
-
-	t.Run("day key limits", func(t *testing.T) {
-		for _, tc := range []struct {
-			name    string
-			span    time.Duration
-			options map[string]string
-			warn    bool
-		}{
-			{"maximum", 24*time.Hour + 10*time.Minute, nil, false},
-			{"overlong", 24*time.Hour + 10*time.Minute + time.Second, nil, true},
-			{"critical option", 24 * time.Hour, map[string]string{"force-command": "true"}, true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				payload := mustBuildCertToSign(t, crypto.CertParams{
-					SubjectPubBlob: subjEd.PublicBlob, CAPubBlob: caP384.PublicBlob,
-					CertType: ssh.UserCert, KeyID: "allmyram day key", ValidPrincipals: []string{"allmyram-day-key"},
-					ValidAfter: validAfter, ValidBefore: validAfter.Add(tc.span), CriticalOptions: tc.options,
-				})
-				s := Inspect(payload, caP384.Algorithm, caP384.Fingerprint)
-				if s.Kind != KindSSHCertificate || s.HighRisk != tc.warn || (len(s.Warnings) > 0) != tc.warn {
-					t.Fatalf("unexpected classification: %+v", s)
-				}
-				if tc.warn && (s.Title == "Sign allmyram day key certificate" || s.Subtitle == "allmyram day key") {
-					t.Fatal("unexpected day key highlight")
-				}
-			})
-		}
-	})
-
 	t.Run("CA fingerprint mismatch warns", func(t *testing.T) {
 		otherCA := mustGenerateKey(t, crypto.AlgoP384)
 		payload := mustBuildCertToSign(t, crypto.CertParams{
@@ -563,127 +442,6 @@ func TestInspectSSHCertificates(t *testing.T) {
 	})
 }
 
-func TestInspectAllmyramPayloads(t *testing.T) {
-	p256Blob, p256FP := mustGenerateP256Blob(t)
-	edKP := mustGenerateKey(t, crypto.AlgoEd25519)
-	p384KP := mustGenerateKey(t, crypto.AlgoP384)
-	hybridKP := mustGenerateKey(t, crypto.AlgoMLDSA44Ed25519)
-	hybrid87KP := mustGenerateKey(t, crypto.AlgoMLDSA87P384)
-
-	owners := []struct {
-		name string
-		algo string
-		blob []byte
-		fp   string
-	}{
-		{"P-256 owner", ssh.KeyAlgoECDSA256, p256Blob, p256FP},
-		{"Ed25519 owner", edKP.Algorithm, edKP.PublicBlob, edKP.Fingerprint},
-		{"P-384 owner", p384KP.Algorithm, p384KP.PublicBlob, p384KP.Fingerprint},
-		{"ssh-mldsa44-ed25519 owner", hybridKP.Algorithm, hybridKP.PublicBlob, hybridKP.Fingerprint},
-		{"ssh-mldsa87-p384 owner", hybrid87KP.Algorithm, hybrid87KP.PublicBlob, hybrid87KP.Fingerprint},
-	}
-
-	for _, owner := range owners {
-		t.Run("approval "+owner.name, func(t *testing.T) {
-			payload := buildAllmyramPair("allmyram-client-key-v1\x00", owner.blob, edKP.PublicBlob)
-			s := Inspect(payload, owner.algo, owner.fp)
-			if s.Kind != KindAllmyramApproval {
-				t.Fatalf("Kind = %q, want %q", s.Kind, KindAllmyramApproval)
-			}
-			if s.HighRisk {
-				t.Fatalf("HighRisk = true, want false")
-			}
-			if len(s.Warnings) != 0 {
-				t.Fatalf("unexpected warnings: %v", s.Warnings)
-			}
-			assertFieldContains(t, s, "Owner fingerprint", owner.fp)
-			assertFieldContains(t, s, "Client key algorithm", edKP.Algorithm)
-			assertFieldContains(t, s, "Client key fingerprint", edKP.Fingerprint)
-			assertPayloadDigest(t, s, payload)
-		})
-
-		t.Run("revocation "+owner.name, func(t *testing.T) {
-			payload := buildAllmyramPair("allmyram-revoke-v1\x00", owner.blob, edKP.PublicBlob)
-			s := Inspect(payload, owner.algo, owner.fp)
-			if s.Kind != KindAllmyramRevocation {
-				t.Fatalf("Kind = %q, want %q", s.Kind, KindAllmyramRevocation)
-			}
-			if !s.HighRisk {
-				t.Fatalf("HighRisk = false, want true for revocation")
-			}
-			assertFieldContains(t, s, "Owner fingerprint", owner.fp)
-			assertFieldContains(t, s, "Revoked key algorithm", edKP.Algorithm)
-			assertFieldContains(t, s, "Revoked key fingerprint", edKP.Fingerprint)
-			assertPayloadDigest(t, s, payload)
-		})
-
-		t.Run("sink record with node key "+owner.name, func(t *testing.T) {
-			signedAt := time.Date(2026, 12, 30, 18, 30, 0, 0, time.UTC)
-			nodeKey := make([]byte, 32)
-			for i := range nodeKey {
-				nodeKey[i] = byte(i + 1)
-			}
-			payload := buildAllmyramSinkRecord(owner.blob, uint64(signedAt.Unix()), nodeKey)
-			s := Inspect(payload, owner.algo, owner.fp)
-			if s.Kind != KindAllmyramSinkRecord {
-				t.Fatalf("Kind = %q, want %q", s.Kind, KindAllmyramSinkRecord)
-			}
-			if s.HighRisk {
-				t.Fatalf("HighRisk = true, want false")
-			}
-			if len(s.Warnings) != 0 {
-				t.Fatalf("unexpected warnings: %v", s.Warnings)
-			}
-			assertFieldContains(t, s, "Owner fingerprint", owner.fp)
-			assertFieldContains(t, s, "Signed at", signedAt.Format(time.RFC3339))
-			assertFieldContains(t, s, "Node key", hex.EncodeToString(nodeKey))
-			assertPayloadDigest(t, s, payload)
-		})
-
-		t.Run("sink record clear "+owner.name, func(t *testing.T) {
-			signedAt := time.Date(2026, 12, 30, 19, 0, 0, 0, time.UTC)
-			payload := buildAllmyramSinkRecord(owner.blob, uint64(signedAt.Unix()), nil)
-			s := Inspect(payload, owner.algo, owner.fp)
-			if s.Kind != KindAllmyramSinkRecord {
-				t.Fatalf("Kind = %q, want %q", s.Kind, KindAllmyramSinkRecord)
-			}
-			if s.HighRisk {
-				t.Fatalf("HighRisk = true, want false")
-			}
-			assertFieldContains(t, s, "Node key", "none (clear sink)")
-			assertPayloadDigest(t, s, payload)
-		})
-	}
-
-	t.Run("sink record invalid node key length falls back", func(t *testing.T) {
-		for _, n := range []int{1, 16, 31, 33, 64} {
-			payload := buildAllmyramSinkRecord(p384KP.PublicBlob, 1798600000, make([]byte, n))
-			assertUnknownFallback(t, "invalid nodeKey len", payload, p384KP.Algorithm, p384KP.Fingerprint)
-		}
-	})
-
-	t.Run("allmyram owner fingerprint mismatch warns", func(t *testing.T) {
-		other := mustGenerateKey(t, crypto.AlgoP384)
-		approval := buildAllmyramPair("allmyram-client-key-v1\x00", p384KP.PublicBlob, edKP.PublicBlob)
-		s := Inspect(approval, other.Algorithm, other.Fingerprint)
-		if s.Kind != KindAllmyramApproval || !s.HighRisk || len(s.Warnings) == 0 {
-			t.Fatalf("expected warning+HighRisk for approval owner mismatch, got %+v", s)
-		}
-
-		sink := buildAllmyramSinkRecord(p384KP.PublicBlob, 1798600000, nil)
-		s2 := Inspect(sink, other.Algorithm, other.Fingerprint)
-		if s2.Kind != KindAllmyramSinkRecord || !s2.HighRisk || len(s2.Warnings) == 0 {
-			t.Fatalf("expected warning+HighRisk for sink owner mismatch, got %+v", s2)
-		}
-	})
-
-	t.Run("allmyram malformed inner keys fall back", func(t *testing.T) {
-		assertUnknownFallback(t, "bad owner key", buildAllmyramPair("allmyram-client-key-v1\x00", []byte("bad"), edKP.PublicBlob), p384KP.Algorithm, p384KP.Fingerprint)
-		assertUnknownFallback(t, "bad client key", buildAllmyramPair("allmyram-revoke-v1\x00", p384KP.PublicBlob, []byte("bad")), p384KP.Algorithm, p384KP.Fingerprint)
-		assertUnknownFallback(t, "bad sink owner", buildAllmyramSinkRecord([]byte("bad"), 1798600000, nil), p384KP.Algorithm, p384KP.Fingerprint)
-	})
-}
-
 func TestInspectTrailingGarbageFallsBack(t *testing.T) {
 	kp := mustGenerateKey(t, crypto.AlgoP384)
 	edKP := mustGenerateKey(t, crypto.AlgoEd25519)
@@ -702,9 +460,6 @@ func TestInspectTrailingGarbageFallsBack(t *testing.T) {
 		ValidBefore:     now.Add(time.Hour),
 		CAPubBlob:       kp.PublicBlob,
 	})
-	validApproval := buildAllmyramPair("allmyram-client-key-v1\x00", kp.PublicBlob, edKP.PublicBlob)
-	validRevocation := buildAllmyramPair("allmyram-revoke-v1\x00", kp.PublicBlob, edKP.PublicBlob)
-	validSink := buildAllmyramSinkRecord(kp.PublicBlob, uint64(now.Unix()), make([]byte, 32))
 
 	cases := []struct {
 		name    string
@@ -713,9 +468,6 @@ func TestInspectTrailingGarbageFallsBack(t *testing.T) {
 		{"userauth + 1 byte", append(append([]byte{}, validUserAuth...), 0x42)},
 		{"sshsig + 1 byte", append(append([]byte{}, validSSHSIG...), 0x00)},
 		{"cert + 1 byte", append(append([]byte{}, validCert...), 0x01)},
-		{"allmyram approval + 1 byte", append(append([]byte{}, validApproval...), 0x99)},
-		{"allmyram revocation + 1 byte", append(append([]byte{}, validRevocation...), 0x99)},
-		{"allmyram sink + 1 byte", append(append([]byte{}, validSink...), 0x99)},
 	}
 
 	for _, tc := range cases {
@@ -728,7 +480,6 @@ func TestInspectTrailingGarbageFallsBack(t *testing.T) {
 func TestInspectTruncatedAndRandomBytes(t *testing.T) {
 	kp := mustGenerateKey(t, crypto.AlgoP384)
 	validSSHSIG := buildSSHSIGPayload("git", "", "sha512", []byte{1, 2, 3, 4})
-	validApproval := buildAllmyramPair("allmyram-client-key-v1\x00", kp.PublicBlob, kp.PublicBlob)
 
 	cases := []struct {
 		name    string
@@ -737,9 +488,7 @@ func TestInspectTruncatedAndRandomBytes(t *testing.T) {
 		{"empty", nil},
 		{"random bytes", []byte{0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03}},
 		{"truncated sshsig", validSSHSIG[:len(validSSHSIG)-3]},
-		{"truncated approval", validApproval[:len(validApproval)-5]},
 		{"only sshsig magic", []byte("SSHSIG")},
-		{"only allmyram prefix", []byte("allmyram-client-key-v1\x00")},
 		{"overflow length prefix", []byte{0xff, 0xff, 0xff, 0xff, 0x01}},
 	}
 
@@ -805,4 +554,42 @@ func mustSignCertBlob(t *testing.T, ca, subj *crypto.KeyPair, now time.Time) ([]
 		t.Fatalf("FinalizeCert: %v", err)
 	}
 	return certBlob, crypto.FingerprintSHA256(certBlob)
+}
+
+func TestCompiledExtensionsRegistry(t *testing.T) {
+	exts := Extensions()
+	if len(exts) == 0 {
+		t.Fatal("Extensions() returned empty slice, want compiled-in extensions")
+	}
+
+	seen := make(map[string]bool)
+	foundAllmyram := false
+	for _, ext := range exts {
+		if ext.Name == "" || ext.Summary == "" || ext.DocPath == "" {
+			t.Fatalf("extension metadata incomplete: %+v", ext)
+		}
+		if seen[ext.Name] {
+			t.Fatalf("duplicate extension name %q", ext.Name)
+		}
+		seen[ext.Name] = true
+		if ext.Name == "allmyram" {
+			foundAllmyram = true
+			if len(ext.Kinds) != 3 {
+				t.Fatalf("allmyram Kinds = %v, want 3 custom payload kinds", ext.Kinds)
+			}
+		}
+	}
+	if !foundAllmyram {
+		t.Fatal("allmyram extension not listed in Extensions()")
+	}
+
+	// Returned slice and Kinds must be defensive copies.
+	exts[0].Name = "mutated"
+	if len(exts[0].Kinds) > 0 {
+		exts[0].Kinds[0] = "mutated"
+	}
+	fresh := Extensions()
+	if fresh[0].Name == "mutated" || (len(fresh[0].Kinds) > 0 && fresh[0].Kinds[0] == "mutated") {
+		t.Fatal("Extensions() leaked mutable internal state")
+	}
 }

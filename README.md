@@ -94,20 +94,6 @@ You never touch `authorized_keys` again when you rotate laptops, add a backup ke
 
 Approve the certificate request once on your iPhone (the app displays certificate type, key ID, principals, serial, and exact validity window). With `--load-agent`, `pocket-signer agent` serves the ephemeral key + certificate locally in RAM until it expires.
 
-#### Using Pocket Signer with allmyram
-
-Use a version of allmyram that supports your owner key. For a new
-installation, select the owner's fingerprint from `ssh-add -l` with
-Pocket Signer as your SSH agent. Set `OWNER_FINGERPRINT` to that value.
-
-```bash
-allmyram init --owner-key "$OWNER_FINGERPRINT" --agent-socket "$SSH_AUTH_SOCK"
-```
-
-allmyram creates and renews its day key. To renew it immediately, run
-`allmyram renew-day-key`. Pocket Signer inspects each signing request on
-the phone, including the certificate's principals and validity window.
-
 ### 5. Headless Dry-Run with `pocket-signer-sim`
 
 You can exercise the full pairing, inspection, signing, and certificate workflow locally without an iPhone:
@@ -169,9 +155,9 @@ Configure per-device push mode on your host:
   - On iOS 26+ hardware supporting Secure Enclave ML-DSA-87 and SE P-384, `ssh-mldsa87-p384` and `ecdsa-sha2-nistp384` private keys stay inside hardware (`Secure Enclave` badge) and never cross into Go or app RAM.
   - For compatibility keys (`ecdsa-sha2-nistp521`, `ssh-mldsa44-ed25519`) and Simulator/older-OS fallbacks, keys are stored in the iOS Keychain with `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly` + `biometryCurrentSet` and **never** `kSecAttrSynchronizable` (`Keychain (Device-Only)` badge). This prevents iCloud/device-backup exfiltration and eliminates dev-machine user-space key theft, though key bytes exist briefly in app memory during signing (and are explicitly zeroed immediately afterward) and would be exposed under a full iOS kernel/device compromise.
 - **Phone-Verified Payloads vs. Untrusted Host Hints:**
-  - The phone independently parses raw `to_sign` bytes (`ssh_userauth`, `ssh_sig`, `ssh_certificate`, `allmyram_approval`, `allmyram_revocation`, `allmyram_sink_record`, and `unknown_raw`) and refuses trailing bytes.
+  - The phone independently parses raw `to_sign` bytes for standard OpenSSH (`ssh_userauth`, `ssh_sig`, `ssh_certificate`) plus any compiled-in inspection extensions listed in [docs/extensions.md](docs/extensions.md), refusing trailing bytes and falling back to `unknown_raw` on malformed or unrecognized input.
   - Any `client_hint` sent by the host is rendered in a muted **"Mac hint (unverified)"** box separated from the **Phone-Verified Payload**.
-  - High-risk operations (`allmyram_revocation`, unrecognized/malformed `unknown_raw` payloads, inconsistent allmyram day certificates, or key fingerprint mismatches) display a prominent red warning banner.
+  - High-risk operations (unrecognized/malformed `unknown_raw` payloads, key fingerprint mismatches, or policy/extension warnings such as revocations or inconsistent scoped certificates) display a prominent red warning banner.
 - **`tailcat` / DERP Relay Metadata Transparency:**
   - Host-to-phone connections run over `tailcat` (WireGuard/Noise), providing end-to-end encryption and mutual authentication pinned to paired node public keys.
   - When NAT traversal routes through public Tailscale DERP relays, those relays **cannot** read challenges, payloads, or signatures, **but they can observe connection timing and endpoint IP addresses**. If you want to avoid public DERP relays entirely, pass `--derp-map-url` to `pocket-signer agent` pointing at your own private DERP map.
@@ -186,7 +172,7 @@ Do not copy private keys off your iPhone. Instead, enroll **two independent keys
 1. **Primary:** Your iPhone key (Face ID ergonomics for daily use).
 2. **Backup:** A hardware token (such as a YubiKey 5C PIV P-384 key) or a second iOS device running Pocket Signer.
 
-Authorize **both** public keys in `authorized_keys` or SSH CA trusted-user-CA lists. An allmyram installation has a single owner key. If your phone is lost or broken:
+Authorize **both** public keys in `authorized_keys` or SSH CA trusted-user-CA lists. If your phone is lost or broken:
 
 1. Revoke the lost phone on your host:
    ```bash
@@ -198,6 +184,7 @@ Authorize **both** public keys in `authorized_keys` or SSH CA trusted-user-CA li
 ## Further Reading
 
 - [ios/README.md](ios/README.md) — building `PocketSignerCore.xcframework`, XcodeGen setup, `Local.xcconfig`, APNs setup, and `swift test`.
+- [docs/extensions.md](docs/extensions.md) — compiled-in payload and certificate inspection extensions (including `allmyram`).
 - [SECURITY.md](SECURITY.md) — vulnerability reporting and threat-model scope.
 - [docs/design.md](docs/design.md) — original design notes and trade-offs.
 
