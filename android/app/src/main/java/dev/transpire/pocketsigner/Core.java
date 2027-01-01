@@ -3,6 +3,8 @@
 
 package dev.transpire.pocketsigner;
 
+import android.content.Context;
+
 import java.nio.charset.StandardCharsets;
 
 import org.json.JSONArray;
@@ -16,6 +18,7 @@ final class Core {
     }
 
     private static boolean initialized;
+    private static Context appContext;
     private static native byte[] nativeCall(int op, byte[] a, byte[] b, byte[] c);
 
     private static String call(int op, String a, String b, String c) throws Exception {
@@ -27,11 +30,19 @@ final class Core {
         return body;
     }
 
-    static synchronized void init(String path) throws Exception {
+    static synchronized void init(Context context, String path) throws Exception {
+        appContext = context.getApplicationContext();
         if (!initialized) {
             call(1, path, "", "");
             initialized = true;
         }
+    }
+
+    // Every RPC creates a fresh tailcat client. Supply the current Android
+    // network before it initializes netmon; local-only operations stay offline.
+    private static String networkCall(int op, String a, String b, String c) throws Exception {
+        call(13, NetworkState.snapshot(appContext), "", "");
+        return call(op, a, b, c);
     }
 
     static JSONObject register(String id, String principal, String sec1) throws Exception {
@@ -39,18 +50,18 @@ final class Core {
     }
 
     static JSONArray keys() throws Exception { return new JSONArray(call(3, "", "", "")); }
-    static JSONObject pair(String uri, String name) throws Exception { return new JSONObject(call(4, uri, name, "")); }
+    static JSONObject pair(String uri, String name) throws Exception { return new JSONObject(networkCall(4, uri, name, "")); }
     static JSONArray hosts() throws Exception { return new JSONArray(call(5, "", "", "")); }
     static void unpair(String host) throws Exception { call(6, host, "", ""); }
-    static void sync(String host) throws Exception { call(7, host, "", ""); }
-    static JSONArray poll(String host) throws Exception { return new JSONArray(call(8, host, "", "")); }
+    static void sync(String host) throws Exception { networkCall(7, host, "", ""); }
+    static JSONArray poll(String host) throws Exception { return new JSONArray(networkCall(8, host, "", "")); }
     static JSONObject prepare(String host, String req, String principal) throws Exception {
         return new JSONObject(call(9, host, req, principal));
     }
     static void approve(String host, String req, JSONObject decision) throws Exception {
-        call(10, host, req, decision.toString());
+        networkCall(10, host, req, decision.toString());
     }
-    static void reject(String host, String req) throws Exception { call(11, host, req, ""); }
+    static void reject(String host, String req) throws Exception { networkCall(11, host, req, ""); }
     static void delete(String id) throws Exception { call(12, id, "", ""); }
 
     private Core() {}

@@ -45,6 +45,8 @@ sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
 # Accept any required SDK license prompts.
 go test ./mobile -run '^TestAndroidCertificate'
 ./scripts/test-android-public-key.sh
+./scripts/test-android-pairing-input.sh
+go test ./mobile -run '^TestAndroidNetworkSnapshot'
 # Linux only, with the JDK JNI headers installed:
 ./scripts/test-android-jni.sh
 
@@ -92,7 +94,36 @@ In another Linux terminal:
 Copy the one-time pairing URI printed beneath the QR code to your phone using a
 trusted local channel. In the app, tap **Pair computer**, paste the URI, and
 pair. Only pair a computer you recognize. Don't publish the URI or send it
-through untrusted services. Clear it from the clipboard when done.
+through untrusted services. Clear it from the clipboard when done. The Android app deliberately has
+no camera scanner or camera permission.
+
+If pairing fails, start a fresh session (the default expires after two minutes)
+and check the fixed, secret-free diagnostics in debug builds:
+
+```bash
+./bin/pocket-signer pair --name "Linux workstation" --timeout 5m
+adb logcat -s PocketSigner:W
+```
+
+Android 11+ restricts native Go's network-interface enumeration for ordinary
+apps. Instead, the Android bridge reads the active network's LinkProperties via
+ConnectivityManager (normal ACCESS_NETWORK_STATE permission), and supplies
+that interface and its IP prefixes to Tailscale's RegisterInterfaceGetter hook.
+The snapshot is refreshed before each foreground network RPC (pair, sync,
+poll, approve and reject). This avoids the initial netmon permission failure
+without requesting VPN privileges or changing device routing. No VPN is
+started or bypassed. A connectivity change during a short-lived RPC may
+require retrying it. Local key management remains available offline.
+
+For network errors, the debug log distinguishes denied operations during
+netmon.New, createEngine and newNetstack from connection failures. If the
+problem persists, capture system-level denials as well:
+
+```bash
+adb logcat -v threadtime | grep -Ei 'PocketSigner|avc:.*denied|AndroidRuntime'
+```
+
+Do not share the pairing URI, token or full tailcat address.
 
 Check the key:
 
@@ -207,7 +238,10 @@ nor the upstream project has been independently audited here.
    Check the identical SHA-256 fingerprint on the host. Repeat on a
    software-only emulator: creation must fail, not create a software key.
 3. Restart app/phone and confirm the same key and pairing persist.
-4. Pair from Linux, mint with `--load-agent` as above, verify that review
+4. Pair from Linux by pasting the URI, including on Wi-Fi and cellular.
+   Retry after switching networks. Confirm the application requests no
+   camera permission and the debug log does not disclose pairing secrets.
+   Mint with `--load-agent` as above, verify that review
    shows the exact principal, times, subject and CA. Approve with biometric;
    mint succeeds. Use the certificate to log in to a real OpenSSH server.
 5. Turn off the phone or disconnect it; a **new** SSH connection with the

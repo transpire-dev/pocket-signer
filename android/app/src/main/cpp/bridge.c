@@ -10,6 +10,7 @@
 extern char *ps_android_register_p384(const char *, const char *, const char *, char **);
 extern char *ps_android_prepare_certificate(const char *, const char *, const char *, char **);
 extern int ps_android_approve_certificate(const char *, const char *, const char *, char **);
+extern int ps_android_set_network_snapshot(const char *, char **);
 
 // The Java side uses UTF-8 byte arrays, not JNI's modified UTF-8. Reject
 // embedded NULs so C strings cannot silently change the reviewed input.
@@ -78,6 +79,7 @@ Java_dev_transpire_pocketsigner_Core_nativeCall(JNIEnv *env, jclass clazz, jint 
     case 10: status = ps_android_approve_certificate(a, b, c, &err); break;
     case 11: status = ps_reject(a, b, "Rejected on Android", &err); break;
     case 12: status = ps_delete_key_metadata(a, &err); break;
+    case 13: status = ps_android_set_network_snapshot(a, &err); break;
     default: status = -1; break;
     }
     result = reply(env, status != 0 || err != NULL,

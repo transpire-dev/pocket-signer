@@ -26,3 +26,8 @@ func ps_android_prepare_certificate(hostID, reqID, principal *C.char, errOut **C
 func ps_android_approve_certificate(hostID, reqID, decisionJSON *C.char, errOut **C.char) C.int {
 	return returnStatus(mobile.ApproveAndroidCertificate(cToGoString(hostID), cToGoString(reqID), []byte(cToGoString(decisionJSON))), errOut)
 }
+
+//export ps_android_set_network_snapshot
+func ps_android_set_network_snapshot(snapshotJSON *C.char, errOut **C.char) C.int {
+	return returnStatus(mobile.SetAndroidNetworkSnapshot([]byte(cToGoString(snapshotJSON))), errOut)
+}

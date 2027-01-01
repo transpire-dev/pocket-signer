@@ -32,6 +32,8 @@ final class Core {
         check(11, "host", "req", "", 0, "");
         check(12, "key", "", "", 0, "");
         check(4, "uri", "bad\u0000data", "", 1, "Invalid native argument");
+        check(13, "test-network-json", "", "", 0, "");
+        check(13, "bad", "", "", 1, "invalid network snapshot");
         check(100, "", "", "", 1, "Native operation failed");
         System.out.println("PASS: JNI dispatch, UTF-8/Unicode, embedded NUL rejection and error propagation (stub Go ABI)");
     }

@@ -37,3 +37,12 @@ int ps_reject(const char *a, const char *b, const char *c, char **err) {
     (void)a; (void)b; (void)c; *err = NULL; return 0;
 }
 int ps_delete_key_metadata(const char *a, char **err) { (void)a; *err = NULL; return 0; }
+
+int ps_android_set_network_snapshot(const char *a, char **err) {
+    if (strcmp(a, "test-network-json") == 0) {
+        *err = NULL;
+        return 0;
+    }
+    *err = dupstr("invalid network snapshot");
+    return -1;
+}

@@ -8,12 +8,14 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.text.InputType;
+import android.util.Log;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -93,7 +95,7 @@ public final class MainActivity extends Activity {
         run("Opening certificate signer…", () -> {
             // New child directory created by Go with 0700. noBackupFilesDir is
             // also excluded from Android auto-backup and device transfer.
-            Core.init(new File(getNoBackupFilesDir(), "pocket-signer").getAbsolutePath());
+            Core.init(getApplicationContext(), new File(getNoBackupFilesDir(), "pocket-signer").getAbsolutePath());
             return readSnapshot();
         }, state -> render(state, "Ready"));
     }
@@ -333,8 +335,8 @@ public final class MainActivity extends Activity {
         dialog.getWindow().setHideOverlayWindows(true);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String value = uri.getText().toString().trim();
-            if (!value.startsWith("pocketsigner://pair?") || value.length() > 8192) {
-                uri.setError("Paste the full pairing URI"); return;
+            if (!PairingInput.valid(value)) {
+                uri.setError("Use a full Pocket Signer pairing URI"); return;
             }
             uri.setText("");
             dialog.dismiss();
@@ -342,12 +344,18 @@ public final class MainActivity extends Activity {
                 if (!readSnapshot().ready()) throw new IllegalStateException("CA is unavailable");
                 try { Core.pair(value, "Android " + Build.MODEL); }
                 catch (Exception e) {
-                    // Invalid URI errors can echo the pairing token. Never display them.
-                    throw new IllegalStateException("Pairing failed. Check connectivity and use a fresh pairing URI.");
+                    // Only report a fixed, allowlisted diagnosis. Do not log the
+                    // raw error, stack trace, URI, token or tailcat address.
+                    String reason = PairingInput.diagnostic(e.getMessage());
+                    if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+                        Log.w("PocketSigner", "Pairing: " + reason);
+                    }
+                    throw new IllegalStateException(reason);
                 }
                 return readSnapshot();
             }, state -> render(state, "Paired. Compare the CA fingerprint on both devices."));
         });
+        dialog.setOnDismissListener(d -> uri.setText(""));
     }
 
     private void confirmUnpair(Host host) {
