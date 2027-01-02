@@ -92,6 +92,34 @@ func defaultStandardExtensions() map[string]string {
 	}
 }
 
+// DefaultStandardExtensions returns a fresh copy of the standard user
+// certificate extension set used by MintStandardUserCert.
+func DefaultStandardExtensions() map[string]string {
+	return defaultStandardExtensions()
+}
+
+// WriteKeyAndCert atomically writes privatePEM to keyPath (0600) and
+// certAuthorizedKey to keyPath+"-cert.pub" (0644).
+func WriteKeyAndCert(keyPath string, privatePEM []byte, certAuthorizedKey string) error {
+	if keyPath == "" {
+		return errors.New("cert: key path must not be empty")
+	}
+	if len(privatePEM) == 0 {
+		return errors.New("cert: private key PEM must not be empty")
+	}
+	if strings.TrimSpace(certAuthorizedKey) == "" {
+		return errors.New("cert: certificate authorized key must not be empty")
+	}
+	if err := writeFileAtomic(keyPath, privatePEM, 0o600); err != nil {
+		return fmt.Errorf("cert: write private key %s: %w", keyPath, err)
+	}
+	certPath := keyPath + "-cert.pub"
+	if err := writeFileAtomic(certPath, []byte(certAuthorizedKey+"\n"), 0o644); err != nil {
+		return fmt.Errorf("cert: write certificate %s: %w", certPath, err)
+	}
+	return nil
+}
+
 // MintStandardUserCert generates an ephemeral subject keypair, requests a user
 // certificate signature from a CA key held by the SSH agent, verifies the
 // certificate before writing anything to disk, and optionally writes

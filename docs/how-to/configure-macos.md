@@ -162,6 +162,24 @@ export SSH_AUTH_SOCK="$HOME/.config/pocket-signer/agent.sock"
 
 Verify in a new shell with `ssh-add -l`.
 
+### Option C: Proxy another agent through Pocket Signer
+
+If you want Pocket Signer as your only `SSH_AUTH_SOCK` while still using keys from Secretive, 1Password, or Apple's built-in `ssh-agent`, configure an upstream agent socket. Pocket Signer merges upstream keys into `ssh-add -l`, forwards signing for keys it does not own, and forwards agent mutations and extensions to upstream.
+
+Pass the other agent's socket explicitly (persisted to `config.json` as `upstream_agent_path`):
+
+```bash
+pocket-signer agent --upstream-agent /path/to/other-agent.sock
+```
+
+Alternatively, start `pocket-signer agent` from a shell whose `SSH_AUTH_SOCK` still points at the other agent; when `upstream_agent_path` is unset, the daemon automatically proxies that original `SSH_AUTH_SOCK`. Then point your shell at Pocket Signer:
+
+```bash
+export SSH_AUTH_SOCK="$HOME/.config/pocket-signer/agent.sock"
+```
+
+Background services such as `launchd` may not inherit your shell's `SSH_AUTH_SOCK`, so set `upstream_agent_path` (or pass `--upstream-agent`) for those. Pocket Signer refuses an upstream path that resolves to its own agent socket.
+
 ## Upgrade to Homebrew OpenSSH for `ssh-mldsa87-p384`
 
 - **Stock macOS `/usr/bin/ssh`:** supports **`ecdsa-sha2-nistp384`** (Secure Enclave) and `ecdsa-sha2-nistp521` out of the box across recent macOS releases (and `ssh-mldsa44-ed25519` on macOS 26 with OpenSSH 10.6).

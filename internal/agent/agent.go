@@ -6,6 +6,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -58,6 +59,31 @@ func (a *sshAgent) List() ([]*sshagent.Key, error) {
 			})
 		}
 	}
+	if a.daemon.upstream != nil {
+		upstreamKeys, err := a.daemon.upstream.list()
+		if err != nil {
+			a.daemon.logf("agent: proxy upstream agent list: %v", err)
+		} else {
+			seen := make(map[string]struct{}, len(keys))
+			for _, k := range keys {
+				seen[string(k.Blob)] = struct{}{}
+			}
+			for _, k := range upstreamKeys {
+				if k == nil {
+					continue
+				}
+				if _, ok := seen[string(k.Blob)]; ok {
+					continue
+				}
+				seen[string(k.Blob)] = struct{}{}
+				keys = append(keys, &sshagent.Key{
+					Format:  k.Format,
+					Blob:    bytes.Clone(k.Blob),
+					Comment: k.Comment,
+				})
+			}
+		}
+	}
 	return keys, nil
 }
 
@@ -82,6 +108,9 @@ func (a *sshAgent) SignWithFlags(pubKey ssh.PublicKey, data []byte, flags sshage
 	// 2. Look up owning active phone device.
 	dev, keyInfo, ok := a.daemon.store.FindKeyOwner(pubBlob)
 	if !ok {
+		if a.daemon.upstream != nil {
+			return a.daemon.upstream.sign(pubKey, data, flags)
+		}
 		return nil, errors.New("agent: unknown or revoked key")
 	}
 
@@ -127,28 +156,66 @@ func (a *sshAgent) SignWithFlags(pubKey ssh.PublicKey, data []byte, flags sshage
 	return sig, nil
 }
 
-func (a *sshAgent) Add(sshagent.AddedKey) error {
-	return errAgentReadOnly
+func (a *sshAgent) Add(key sshagent.AddedKey) error {
+	if a.daemon.upstream == nil {
+		return errAgentReadOnly
+	}
+	return a.daemon.upstream.add(key)
 }
 
-func (a *sshAgent) Remove(ssh.PublicKey) error {
-	return errAgentReadOnly
+func (a *sshAgent) Remove(key ssh.PublicKey) error {
+	if a.daemon.upstream == nil {
+		return errAgentReadOnly
+	}
+	return a.daemon.upstream.remove(key)
 }
 
 func (a *sshAgent) RemoveAll() error {
-	return errAgentReadOnly
+	if a.daemon.upstream == nil {
+		return errAgentReadOnly
+	}
+	return a.daemon.upstream.removeAll()
 }
 
-func (a *sshAgent) Lock([]byte) error {
-	return errAgentReadOnly
+func (a *sshAgent) Lock(passphrase []byte) error {
+	if a.daemon.upstream == nil {
+		return errAgentReadOnly
+	}
+	return a.daemon.upstream.lock(passphrase)
 }
 
-func (a *sshAgent) Unlock([]byte) error {
-	return errAgentReadOnly
+func (a *sshAgent) Unlock(passphrase []byte) error {
+	if a.daemon.upstream == nil {
+		return errAgentReadOnly
+	}
+	return a.daemon.upstream.unlock(passphrase)
 }
 
-func (a *sshAgent) Extension(string, []byte) ([]byte, error) {
-	return nil, sshagent.ErrExtensionUnsupported
+func (a *sshAgent) Extension(name string, data []byte) ([]byte, error) {
+	switch name {
+	case "provision-cert", "provision_cert", "provision-certificate", "provision_certificate",
+		"pocket-signer-provision-cert", "pocket-signer@provision-cert":
+		var p provisionCertParams
+		if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 {
+			if err := json.Unmarshal(trimmed, &p); err != nil {
+				return nil, fmt.Errorf("agent: decode %s extension: %w", name, err)
+			}
+		}
+		opts, err := p.options()
+		if err != nil {
+			return nil, err
+		}
+		res, err := a.daemon.ProvisionCert(a.daemon.runCtx(), opts)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(res)
+	default:
+		if a.daemon.upstream != nil {
+			return a.daemon.upstream.extension(name, data)
+		}
+		return nil, sshagent.ErrExtensionUnsupported
+	}
 }
 
 func (a *sshAgent) Signers() ([]ssh.Signer, error) {

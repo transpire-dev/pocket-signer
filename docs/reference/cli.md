@@ -21,13 +21,14 @@ pocket-signer [--config-dir DIR] [--version] <command> [args]
 Run the SSH agent daemon and `tailcat` listeners.
 
 ```text
-pocket-signer agent [--config-dir DIR] [--socket PATH] [--control-socket PATH] [--derp-map-url URL] [--host-name NAME]
+pocket-signer agent [--config-dir DIR] [--socket PATH] [--control-socket PATH] [--upstream-agent PATH] [--derp-map-url URL] [--host-name NAME]
 ```
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `--socket PATH` | `<config-dir>/agent.sock` | Override SSH agent Unix socket path (persisted to `config.json`). |
 | `--control-socket PATH` | `<config-dir>/control.sock` | Override local control Unix socket path (persisted to `config.json`). |
+| `--upstream-agent PATH` | *(original `SSH_AUTH_SOCK`)* | Proxy another SSH agent Unix socket (persisted to `config.json`). When unset, the daemon uses its original `SSH_AUTH_SOCK` unless it resolves to the Pocket Signer socket. |
 | `--derp-map-url URL` | *(public Tailscale DERP)* | Optional custom DERP map URL for `tailcat` (persisted to `config.json`). |
 | `--host-name NAME` | *(OS hostname)* | Display name advertised during pairing. |
 
@@ -60,7 +61,7 @@ pocket-signer cert mint [flags]
 | `--key-id ID` | `pocket-signer` | Certificate Key ID string. |
 | `--valid-for DURATION` | `12h` | Certificate lifetime. |
 | `--out PATH` | *(none — RAM only)* | Optional output private key path (`0600`); writes signed cert to `PATH-cert.pub` (`0644`). |
-| `--load-agent` | `false` | Load the ephemeral key and certificate into running `pocket-signer agent` RAM until expiry. |
+| `--load-agent` | `false` | Ask the running agent to reuse a valid matching ephemeral certificate or provision a new one over `tailcat`, and serve it from RAM until expiry. |
 | `--socket PATH` | *(from `config.json`)* | Override SSH agent Unix socket path. |
 | `--control-socket PATH` | *(from `config.json`)* | Override control Unix socket path. |
 
@@ -88,7 +89,7 @@ pocket-signer devices set-push <device-id> --mode none|ntfy|apns|webhook [flags]
 ### `keys`, `status`, `push test`, `version`
 
 - `pocket-signer keys` — list cached phone public keys (with `authorized_keys` lines) and loaded ephemeral certificates with UTC expiration timestamps.
-- `pocket-signer status` — print daemon state, socket paths, redacted `tailcat` listener address, active device count, cached key count, pending requests, and loaded ephemeral cert count.
+- `pocket-signer status` — print daemon state, socket paths, optional upstream agent path, redacted `tailcat` listener address, active device count, cached key count, pending requests, and loaded ephemeral cert count.
 - `pocket-signer push test <device-id>` — send a test wake-up notification with a `test-<hex>` request ID.
 - `pocket-signer version` — print the build version and exit.
 
@@ -112,6 +113,7 @@ Pocket Signer strictly validates permissions on open: the config directory must 
   "sign_timeout_seconds": 90,
   "socket_path": "/Users/alice/.config/pocket-signer/agent.sock",
   "control_socket_path": "/Users/alice/.config/pocket-signer/control.sock",
+  "upstream_agent_path": "",
   "derp_map_url": "",
   "apns": {
     "team_id": "",
@@ -124,6 +126,7 @@ Pocket Signer strictly validates permissions on open: the config directory must 
 ```
 
 - `sign_timeout_seconds`: how long a pending signing request waits for phone approval before expiring (default `90`). Restart `pocket-signer agent` after editing `config.json`.
+- `upstream_agent_path`: optional Unix socket path of another SSH agent to proxy. Pocket Signer merges upstream public keys into listings, signs with upstream keys it does not own, and forwards agent mutations and extensions to upstream. Can also be set via `pocket-signer agent --upstream-agent PATH`; when empty, the original `SSH_AUTH_SOCK` is used if it does not resolve to Pocket Signer's own socket.
 - `derp_map_url`: optional URL for a private Tailscale DERP map. Can also be set via `pocket-signer agent --derp-map-url URL`.
 
 ## Wake-up HTTP formats

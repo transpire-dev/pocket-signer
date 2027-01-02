@@ -4,11 +4,13 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/transpire-dev/pocket-signer/internal/protocol"
@@ -23,6 +25,7 @@ const (
 	controlMethodRevokeDevice          = "revoke_device"
 	controlMethodUpdateDevicePush      = "update_device_push"
 	controlMethodRegisterEphemeralCert = "register_ephemeral_cert"
+	controlMethodProvisionCert         = "provision_cert"
 	controlMethodListKeys              = "list_keys"
 
 	defaultControlTimeout = 10 * time.Second
@@ -34,6 +37,7 @@ type StatusInfo struct {
 	HostName            string `json:"host_name"`
 	AgentSocketPath     string `json:"agent_socket_path"`
 	ControlSocketPath   string `json:"control_socket_path"`
+	UpstreamAgentPath   string `json:"upstream_agent_path,omitempty"`
 	SigningAddr         string `json:"signing_addr,omitempty"`
 	SigningActive       bool   `json:"signing_active"`
 	ActiveDeviceCount   int    `json:"active_device_count"`
@@ -97,6 +101,85 @@ type registerEphemeralCertParams struct {
 	CertBlob        []byte    `json:"cert_blob"`
 	ValidBefore     time.Time `json:"valid_before"`
 	Comment         string    `json:"comment,omitempty"`
+}
+
+type provisionCertParams struct {
+	CAFingerprint   string          `json:"ca_fingerprint,omitempty"`
+	CA              string          `json:"ca,omitempty"`
+	SubjectAlgo     string          `json:"subject_algo,omitempty"`
+	Algorithm       string          `json:"algorithm,omitempty"`
+	Type            string          `json:"type,omitempty"`
+	KeyID           string          `json:"key_id,omitempty"`
+	Principals      json.RawMessage `json:"principals,omitempty"`
+	ValidFor        json.RawMessage `json:"valid_for,omitempty"`
+	ValidForSeconds int64           `json:"valid_for_seconds,omitempty"`
+	ValidForNS      int64           `json:"valid_for_ns,omitempty"`
+	Comment         string          `json:"comment,omitempty"`
+	IncludePrivate  bool            `json:"include_private,omitempty"`
+}
+
+func (p provisionCertParams) options() (ProvisionCertOptions, error) {
+	opts := ProvisionCertOptions{
+		CAFingerprint:  p.CAFingerprint,
+		SubjectAlgo:    p.SubjectAlgo,
+		KeyID:          p.KeyID,
+		Comment:        p.Comment,
+		IncludePrivate: p.IncludePrivate,
+	}
+	if opts.CAFingerprint == "" {
+		opts.CAFingerprint = p.CA
+	}
+	if opts.SubjectAlgo == "" {
+		opts.SubjectAlgo = p.Algorithm
+	}
+	if opts.SubjectAlgo == "" {
+		opts.SubjectAlgo = p.Type
+	}
+	if len(p.Principals) > 0 {
+		raw := bytes.TrimSpace(p.Principals)
+		if len(raw) > 0 && raw[0] == '"' {
+			var joined string
+			if err := json.Unmarshal(raw, &joined); err != nil {
+				return ProvisionCertOptions{}, fmt.Errorf("decode provision_cert principals: %w", err)
+			}
+			for _, part := range strings.Split(joined, ",") {
+				part = strings.TrimSpace(part)
+				if part != "" {
+					opts.Principals = append(opts.Principals, part)
+				}
+			}
+		} else {
+			if err := json.Unmarshal(raw, &opts.Principals); err != nil {
+				return ProvisionCertOptions{}, fmt.Errorf("decode provision_cert principals: %w", err)
+			}
+		}
+	}
+	switch {
+	case len(p.ValidFor) > 0:
+		raw := bytes.TrimSpace(p.ValidFor)
+		if len(raw) > 0 && raw[0] == '"' {
+			var s string
+			if err := json.Unmarshal(raw, &s); err != nil {
+				return ProvisionCertOptions{}, fmt.Errorf("decode provision_cert valid_for: %w", err)
+			}
+			d, err := time.ParseDuration(s)
+			if err != nil {
+				return ProvisionCertOptions{}, fmt.Errorf("decode provision_cert valid_for: %w", err)
+			}
+			opts.ValidFor = d
+		} else {
+			var n int64
+			if err := json.Unmarshal(raw, &n); err != nil {
+				return ProvisionCertOptions{}, fmt.Errorf("decode provision_cert valid_for: %w", err)
+			}
+			opts.ValidFor = time.Duration(n) * time.Second
+		}
+	case p.ValidForNS != 0:
+		opts.ValidFor = time.Duration(p.ValidForNS)
+	case p.ValidForSeconds != 0:
+		opts.ValidFor = time.Duration(p.ValidForSeconds) * time.Second
+	}
+	return opts, nil
 }
 
 // ControlClient communicates with a running Daemon over control.sock (mode 0600).
@@ -237,6 +320,43 @@ func (c *ControlClient) RegisterEphemeralCert(algo string, privEnvelope, certBlo
 	}, nil)
 }
 
+// ProvisionCert asks the running agent to reuse a valid ephemeral certificate
+// or provision a new one through the tailcat connection to a paired phone.
+func (c *ControlClient) ProvisionCert(opts ProvisionCertOptions) (*ProvisionedCert, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), defaultProvisionTimeout)
+	defer cancel()
+	return c.ProvisionCertContext(ctx, opts)
+}
+
+// ProvisionCertContext is ProvisionCert with an explicit context.
+func (c *ControlClient) ProvisionCertContext(ctx context.Context, opts ProvisionCertOptions) (*ProvisionedCert, error) {
+	params := provisionCertParams{
+		CAFingerprint:  opts.CAFingerprint,
+		SubjectAlgo:    opts.SubjectAlgo,
+		KeyID:          opts.KeyID,
+		Comment:        opts.Comment,
+		IncludePrivate: opts.IncludePrivate,
+	}
+	if len(opts.Principals) > 0 {
+		raw, err := json.Marshal(opts.Principals)
+		if err != nil {
+			return nil, fmt.Errorf("agent: marshal provision principals: %w", err)
+		}
+		params.Principals = raw
+	}
+	if opts.ValidFor != 0 {
+		params.ValidForNS = int64(opts.ValidFor)
+		if opts.ValidFor%time.Second == 0 {
+			params.ValidForSeconds = int64(opts.ValidFor / time.Second)
+		}
+	}
+	var out ProvisionedCert
+	if err := c.call(ctx, controlMethodProvisionCert, params, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *ControlClient) ListKeys() ([]KeySummary, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultControlTimeout)
 	defer cancel()
@@ -346,6 +466,19 @@ func (d *Daemon) dispatchControl(conn net.Conn, req controlRequest) (any, error)
 		}
 		defer clear(p.PrivateEnvelope)
 		return nil, d.ephemeral.Register(p.Algorithm, p.PrivateEnvelope, p.CertBlob, p.ValidBefore, p.Comment)
+
+	case controlMethodProvisionCert, "provision_ephemeral_cert", "ensure_cert", "provision_certificate":
+		var p provisionCertParams
+		if len(req.Params) > 0 {
+			if err := json.Unmarshal(req.Params, &p); err != nil {
+				return nil, fmt.Errorf("decode provision_cert params: %w", err)
+			}
+		}
+		opts, err := p.options()
+		if err != nil {
+			return nil, err
+		}
+		return d.ProvisionCert(d.runCtx(), opts)
 
 	case controlMethodListKeys:
 		return d.listKeys()

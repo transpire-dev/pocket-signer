@@ -77,7 +77,7 @@ Global flags:
   --version            Print version and exit
 
 Commands:
-  agent [--config-dir DIR] [--socket PATH] [--control-socket PATH] [--derp-map-url URL] [--host-name NAME]
+  agent [--config-dir DIR] [--socket PATH] [--control-socket PATH] [--upstream-agent PATH] [--derp-map-url URL] [--host-name NAME]
                        Run the SSH agent daemon and tailcat listeners
   pair [--name LABEL] [--timeout 2m]
                        Show pairing QR code and wait for an iPhone to pair
@@ -363,6 +363,9 @@ func cmdStatus(defaultDir string, args []string, stdout, stderr io.Writer) error
 	fmt.Fprintf(stdout, "Daemon:          running (%s / %s)\n", st.HostName, st.HostID)
 	fmt.Fprintf(stdout, "Agent socket:    %s\n", st.AgentSocketPath)
 	fmt.Fprintf(stdout, "Control socket:  %s\n", st.ControlSocketPath)
+	if st.UpstreamAgentPath != "" {
+		fmt.Fprintf(stdout, "Upstream agent:  %s\n", st.UpstreamAgentPath)
+	}
 	fmt.Fprintf(stdout, "Signing listen:  %s\n", listenerState)
 	fmt.Fprintf(stdout, "Signing addr:    %s\n", redactedAddr)
 	fmt.Fprintf(stdout, "Active devices:  %d (%d total)\n", st.ActiveDeviceCount, st.TotalDeviceCount)

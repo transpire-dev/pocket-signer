@@ -18,6 +18,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,6 +52,7 @@ type DaemonConfig struct {
 	Logf                func(format string, args ...any)
 	HostID              string
 	HostName            string
+	UpstreamAgentPath   string
 }
 
 type pairResult struct {
@@ -160,6 +162,10 @@ type Daemon struct {
 	broker    *Broker
 	ephemeral *ephemeralStore
 	sshAgent  *sshAgent
+	upstream  *upstreamAgent
+
+	provisionMu sync.Mutex
+	provisions  map[string]*provisionCall
 
 	mu              sync.Mutex
 	started         bool
@@ -233,6 +239,14 @@ func NewDaemon(cfg DaemonConfig) (*Daemon, error) {
 		pairingDrainTimeout = defaultPairingDrainTimeout
 	}
 
+	upstreamPath := strings.TrimSpace(cfg.UpstreamAgentPath)
+	if upstreamPath == "" {
+		upstreamPath = strings.TrimSpace(scfg.UpstreamAgentPath)
+	}
+	if upstreamPath != "" && SameSocketPath(upstreamPath, scfg.SocketPath) {
+		return nil, fmt.Errorf("agent: upstream agent %s must not be the agent socket %s", upstreamPath, scfg.SocketPath)
+	}
+
 	d := &Daemon{
 		store:               cfg.Store,
 		listenSigning:       cfg.ListenSigning,
@@ -248,11 +262,15 @@ func NewDaemon(cfg DaemonConfig) (*Daemon, error) {
 		controlSocketPath:   scfg.ControlSocketPath,
 		broker:              newBroker(clock),
 		ephemeral:           newEphemeralStore(clock),
+		provisions:          make(map[string]*provisionCall),
 		activeConns:         make(map[net.Conn]struct{}),
 		signingConns:        make(map[key.NodePublic]map[net.Conn]context.CancelFunc),
 		pairSessions:        make(map[string]*pairSession),
 	}
 	d.sshAgent = &sshAgent{daemon: d}
+	if upstreamPath != "" {
+		d.upstream = newUpstreamAgent(upstreamPath)
+	}
 	return d, nil
 }
 
@@ -1026,11 +1044,16 @@ func (d *Daemon) status() (*StatusInfo, error) {
 		}
 	}
 	signingAddr := d.SigningAddr()
+	upstreamPath := ""
+	if d.upstream != nil {
+		upstreamPath = d.upstream.path
+	}
 	return &StatusInfo{
 		HostID:              d.hostID,
 		HostName:            d.hostName,
 		AgentSocketPath:     d.agentSocketPath,
 		ControlSocketPath:   d.controlSocketPath,
+		UpstreamAgentPath:   upstreamPath,
 		SigningAddr:         signingAddr,
 		SigningActive:       signingAddr != "",
 		ActiveDeviceCount:   activeCount,

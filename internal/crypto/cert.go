@@ -234,6 +234,11 @@ func VerifyCert(certBlob []byte, expectedCAPubBlob []byte, now time.Time) (*Pars
 	return parsed, nil
 }
 
+// ParseCert parses and validates the structure of a complete SSH certificate blob.
+func ParseCert(certBlob []byte) (*ParsedCert, error) {
+	return parseCertBlobStructure(certBlob)
+}
+
 func parseCertBlobStructure(certBlob []byte) (*ParsedCert, error) {
 	parsed, r, err := parseCertPrefix(certBlob)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/transpire-dev/pocket-signer/internal/agent"
 	"github.com/transpire-dev/pocket-signer/internal/cert"
+	"github.com/transpire-dev/pocket-signer/internal/crypto"
 )
 
 func cmdCert(defaultDir string, args []string, stdout, stderr io.Writer) error {
@@ -64,11 +65,6 @@ func cmdCertMint(defaultDir string, args []string, stdout, stderr io.Writer) err
 		return err
 	}
 
-	agentSock, err := resolveAgentSocket(*configDir, *agentOverride)
-	if err != nil {
-		return err
-	}
-
 	if *outPath == "" && !*loadAgent {
 		return errors.New("cert mint requires --out PATH and/or --load-agent")
 	}
@@ -82,6 +78,53 @@ func cmdCertMint(defaultDir string, args []string, stdout, stderr io.Writer) err
 	}
 	if len(principals) == 0 {
 		return errors.New("cert mint requires --principals")
+	}
+
+	if *loadAgent {
+		ctrlSock, err := resolveControlSocket(*configDir, *ctrlOverride)
+		if err != nil {
+			return err
+		}
+		provisioned, err := agent.NewControlClient(ctrlSock).ProvisionCert(agent.ProvisionCertOptions{
+			CAFingerprint:  *caFP,
+			SubjectAlgo:    *keyType,
+			KeyID:          *keyID,
+			Principals:     principals,
+			ValidFor:       *validFor,
+			Comment:        *keyID,
+			IncludePrivate: *outPath != "",
+		})
+		if err != nil {
+			return fmt.Errorf("provision ephemeral cert through agent: %w", err)
+		}
+		defer clear(provisioned.PrivateEnvelope)
+
+		if *outPath != "" {
+			privPEM, err := crypto.MarshalPrivateKeyPEM(provisioned.SubjectAlgo, provisioned.PrivateEnvelope, provisioned.KeyID)
+			if err != nil {
+				return fmt.Errorf("marshal provisioned private key: %w", err)
+			}
+			defer clear(privPEM)
+			if err := cert.WriteKeyAndCert(*outPath, privPEM, provisioned.CertAuthorizedKey); err != nil {
+				return err
+			}
+		}
+
+		fmt.Fprintf(stdout, "Minted SSH user certificate\n  subject:     %s\n  ca:          %s\n  key_id:      %s\n  principals:  %s\n  valid_from:  %s\n  valid_to:    %s\n  loaded:      %t\n",
+			provisioned.SubjectAlgo, provisioned.CAFingerprint, provisioned.KeyID,
+			strings.Join(provisioned.Principals, ","),
+			provisioned.ValidAfter.UTC().Format(time.RFC3339),
+			provisioned.ValidBefore.UTC().Format(time.RFC3339),
+			true)
+		if *outPath != "" {
+			fmt.Fprintf(stdout, "  key:         %s (0600)\n  cert:        %s-cert.pub (0644)\n", *outPath, *outPath)
+		}
+		return nil
+	}
+
+	agentSock, err := resolveAgentSocket(*configDir, *agentOverride)
+	if err != nil {
+		return err
 	}
 
 	minted, err := cert.MintStandardUserCert(cert.MintStandardOptions{
@@ -99,28 +142,12 @@ func cmdCertMint(defaultDir string, args []string, stdout, stderr io.Writer) err
 	defer clear(minted.PrivateEnvelope)
 	defer clear(minted.PrivatePEM)
 
-	if *loadAgent {
-		ctrlSock, err := resolveControlSocket(*configDir, *ctrlOverride)
-		if err != nil {
-			return err
-		}
-		if err := agent.NewControlClient(ctrlSock).RegisterEphemeralCert(
-			minted.SubjectAlgo,
-			minted.PrivateEnvelope,
-			minted.CertBlob,
-			minted.ValidBefore,
-			*keyID,
-		); err != nil {
-			return fmt.Errorf("load ephemeral cert into agent: %w", err)
-		}
-	}
-
 	fmt.Fprintf(stdout, "Minted SSH user certificate\n  subject:     %s\n  ca:          %s\n  key_id:      %s\n  principals:  %s\n  valid_from:  %s\n  valid_to:    %s\n  loaded:      %t\n",
 		minted.SubjectAlgo, minted.CAFingerprint, *keyID,
 		strings.Join(principals, ","),
 		minted.ValidAfter.UTC().Format(time.RFC3339),
 		minted.ValidBefore.UTC().Format(time.RFC3339),
-		*loadAgent)
+		false)
 	if *outPath != "" {
 		fmt.Fprintf(stdout, "  key:         %s (0600)\n  cert:        %s-cert.pub (0644)\n", *outPath, *outPath)
 	}
