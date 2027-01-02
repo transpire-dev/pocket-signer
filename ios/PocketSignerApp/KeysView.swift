@@ -8,44 +8,123 @@ import UIKit
 struct KeysView: View {
     @Bindable var appState: AppState
     let onShowNewKey: () -> Void
+    let onShowCreatePaperRecovery: () -> Void
+    let onShowRecoverPaperBackup: () -> Void
+    let onTestPaperBackup: (PaperBackupRecord) -> Void
+    let onRequestRemovePaperBackup: (PaperBackupRecord) -> Void
     let onRequestRename: (PublicKeyInfo) -> Void
     let onRequestDelete: (PublicKeyInfo) -> Void
     @State private var copiedKeyID: String?
+    @State private var copiedBackupToken: String?
 
     var body: some View {
         NavigationStack {
             Group {
-                if appState.keys.isEmpty {
-                    ContentUnavailableView(
-                        "No Signing Keys",
-                        systemImage: "key.fill",
-                        description: Text("Generate an ML-DSA-87 + P-384 or P-384 key to get started. Private keys never leave this device.")
-                    )
+                if appState.keys.isEmpty && appState.paperBackups.isEmpty {
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            if RecoveryDragonsBanner.shouldShow(for: appState) {
+                                RecoveryDragonsBanner(appState: appState)
+                            }
+                            ContentUnavailableView {
+                                Label("No Signing Keys", systemImage: "key.fill")
+                            } description: {
+                                Text("Generate an ML-DSA-87 + P-384 or P-384 key to get started. Private keys never leave this device.")
+                            } actions: {
+                                Button("New Signing Key", action: onShowNewKey)
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(appState.isBusy)
+                                Button("Recover from Paper Backup…", action: onShowRecoverPaperBackup)
+                                    .buttonStyle(.bordered)
+                                    .disabled(appState.isBusy)
+                            }
+                        }
+                        .padding()
+                    }
                 } else {
                     List {
-                        ForEach(appState.keys) { key in
-                            KeyRowView(
-                                key: key,
-                                backend: appState.storageBackend(for: key),
-                                isCopied: copiedKeyID == key.id,
-                                onCopyPublicKey: {
-                                    UIPasteboard.general.string = key.authorizedKeyLine
-                                    copiedKeyID = key.id
-                                    Task {
-                                        try? await Task.sleep(for: .seconds(2))
-                                        if copiedKeyID == key.id {
-                                            copiedKeyID = nil
+                        if RecoveryDragonsBanner.shouldShow(for: appState) {
+                            Section {
+                                RecoveryDragonsBanner(appState: appState)
+                                    .listRowInsets(EdgeInsets())
+                                    .listRowBackground(Color.clear)
+                            }
+                        }
+
+                        Section {
+                            if appState.keys.isEmpty {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("No Active Signing Keys")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text("Generate a signing key or recover an off-device paper backup onto this device.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Button("Recover from Paper Backup…", action: onShowRecoverPaperBackup)
+                                        .font(.caption)
+                                        .buttonStyle(.bordered)
+                                        .disabled(appState.isBusy)
+                                }
+                                .padding(.vertical, 4)
+                            } else {
+                                ForEach(appState.keys) { key in
+                                    let provenance = appState.provenance(for: key)
+                                    KeyRowView(
+                                        key: key,
+                                        backend: appState.storageBackend(for: key),
+                                        provenance: provenance,
+                                        isCopied: copiedKeyID == key.id,
+                                        onCopyPublicKey: {
+                                            UIPasteboard.general.string = key.authorizedKeyLine
+                                            copiedKeyID = key.id
+                                            Task {
+                                                try? await Task.sleep(for: .seconds(2))
+                                                if copiedKeyID == key.id {
+                                                    copiedKeyID = nil
+                                                }
+                                            }
+                                        },
+                                        onRename: { onRequestRename(key) },
+                                        onDelete: { onRequestDelete(key) }
+                                    )
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                        Button(role: .destructive) {
+                                            onRequestDelete(key)
+                                        } label: {
+                                            Label(
+                                                provenance == .paperRecovery ? "Wipe" : "Delete",
+                                                systemImage: "trash"
+                                            )
                                         }
                                     }
-                                },
-                                onRename: { onRequestRename(key) },
-                                onDelete: { onRequestDelete(key) }
-                            )
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) {
-                                    onRequestDelete(key)
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                        }
+
+                        if !appState.paperBackups.isEmpty {
+                            Section("Paper Recovery Backups") {
+                                ForEach(appState.paperBackups) { record in
+                                    PaperBackupRowView(
+                                        record: record,
+                                        copiedToken: copiedBackupToken,
+                                        onCopyDirectKey: {
+                                            copyBackupLine(record.authorizedKeyLine, token: "\(record.id):direct")
+                                        },
+                                        onCopyCALine: {
+                                            copyBackupLine(
+                                                record.certAuthorityLine(principals: "<user>"),
+                                                token: "\(record.id):ca"
+                                            )
+                                        },
+                                        onTestScan: { onTestPaperBackup(record) },
+                                        onRemove: { onRequestRemovePaperBackup(record) }
+                                    )
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                        Button(role: .destructive) {
+                                            onRequestRemovePaperBackup(record)
+                                        } label: {
+                                            Label("Remove", systemImage: "trash")
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -55,19 +134,60 @@ struct KeysView: View {
             .navigationTitle("Keys")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: onShowNewKey) {
-                        Label("New Key", systemImage: "plus")
+                    KeysAddMenu(
+                        isDisabled: appState.isBusy,
+                        onShowNewKey: onShowNewKey,
+                        onShowCreatePaperRecovery: onShowCreatePaperRecovery,
+                        onShowRecoverPaperBackup: onShowRecoverPaperBackup
+                    ) {
+                        Label("Add Key", systemImage: "plus")
                     }
-                    .disabled(appState.isBusy)
                 }
             }
         }
+    }
+
+    private func copyBackupLine(_ value: String, token: String) {
+        UIPasteboard.general.string = value
+        copiedBackupToken = token
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if copiedBackupToken == token {
+                copiedBackupToken = nil
+            }
+        }
+    }
+}
+
+struct KeysAddMenu<LabelContent: View>: View {
+    let isDisabled: Bool
+    let onShowNewKey: () -> Void
+    let onShowCreatePaperRecovery: () -> Void
+    let onShowRecoverPaperBackup: () -> Void
+    @ViewBuilder let label: () -> LabelContent
+
+    var body: some View {
+        Menu {
+            Button(action: onShowNewKey) {
+                Label("New Signing Key", systemImage: "key.fill")
+            }
+            Button(action: onShowCreatePaperRecovery) {
+                Label("Create Paper Recovery Key…", systemImage: PaperRecoveryIcon.symbolName)
+            }
+            Button(action: onShowRecoverPaperBackup) {
+                Label("Recover from Paper Backup…", systemImage: "qrcode.viewfinder")
+            }
+        } label: {
+            label()
+        }
+        .disabled(isDisabled)
     }
 }
 
 struct KeyRowView: View {
     let key: PublicKeyInfo
     let backend: KeyStorageBackend
+    let provenance: KeyProvenance
     let isCopied: Bool
     let onCopyPublicKey: () -> Void
     let onRename: () -> Void
@@ -79,14 +199,19 @@ struct KeyRowView: View {
                 Text(key.label)
                     .font(.headline)
                 Spacer()
-                StorageBackendBadge(backend: backend)
+                if provenance != .paperRecovery {
+                    StorageBackendBadge(backend: backend)
+                }
                 Menu {
                     Button(action: onRename) {
                         Label("Rename Key…", systemImage: "pencil")
                     }
                     Divider()
                     Button(role: .destructive, action: onDelete) {
-                        Label("Delete Key…", systemImage: "trash")
+                        Label(
+                            provenance == .paperRecovery ? "Wipe Recovery Key…" : "Delete Key…",
+                            systemImage: "trash"
+                        )
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -95,6 +220,15 @@ struct KeyRowView: View {
                         .accessibilityLabel("Key Actions")
                 }
                 .buttonStyle(.borderless)
+            }
+
+            if provenance == .paperRecovery {
+                VStack(alignment: .leading, spacing: 4) {
+                    PaperRecoveryBadge(title: "Paper Recovery (Temp)", color: .red)
+                    Label(backend.badgeTitle, systemImage: backend.systemImageName)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.red)
+                }
             }
 
             Text(key.algorithm)
@@ -120,6 +254,136 @@ struct KeyRowView: View {
             .padding(.top, 2)
         }
         .padding(.vertical, 4)
+    }
+}
+
+struct PaperBackupRowView: View {
+    let record: PaperBackupRecord
+    let copiedToken: String?
+    let onCopyDirectKey: () -> Void
+    let onCopyCALine: () -> Void
+    let onTestScan: () -> Void
+    let onRemove: () -> Void
+
+    private var copiedDirect: Bool {
+        copiedToken == "\(record.id):direct"
+    }
+
+    private var copiedCA: Bool {
+        copiedToken == "\(record.id):ca"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(record.label)
+                    .font(.headline)
+                Spacer()
+                Menu {
+                    Button(action: onTestScan) {
+                        Label("Test Scan Backup…", systemImage: "qrcode.viewfinder")
+                    }
+                    Divider()
+                    Button(role: .destructive, action: onRemove) {
+                        Label("Remove Reference…", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Paper Backup Actions")
+                }
+                .buttonStyle(.borderless)
+            }
+
+            PaperRecoveryBadge(title: "Paper Backup (Off-Device)", color: .orange)
+
+            Text("Sheet Verified — Enroll & Test · Verified \(record.lastVerifiedAt.formatted(date: .abbreviated, time: .shortened))")
+                .font(.caption)
+                .foregroundStyle(.orange)
+
+            Text(record.algorithm)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+
+            Text(record.fingerprint)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    copyDirectButton
+                    copyCAButton
+                    Spacer(minLength: 0)
+                }
+
+                HStack(spacing: 8) {
+                    testScanButton
+                    Spacer(minLength: 0)
+                }
+
+                Text("Replace <user> with SSH username(s) for CA lines.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.top, 2)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var copyDirectButton: some View {
+        Button(action: onCopyDirectKey) {
+            Label(
+                copiedDirect ? "Copied Direct" : "Copy Direct Key",
+                systemImage: copiedDirect ? "checkmark" : "doc.on.doc"
+            )
+            .font(.caption)
+            .lineLimit(1)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+
+    private var copyCAButton: some View {
+        Button(action: onCopyCALine) {
+            Label(
+                copiedCA ? "Copied CA" : "Copy CA Line",
+                systemImage: copiedCA ? "checkmark" : "doc.on.doc"
+            )
+            .font(.caption)
+            .lineLimit(1)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+
+    private var testScanButton: some View {
+        Button(action: onTestScan) {
+            Label("Test Scan Backup…", systemImage: "qrcode.viewfinder")
+                .font(.caption)
+                .lineLimit(1)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .accessibilityLabel("Test Scan Paper Backup")
+    }
+}
+
+struct PaperRecoveryBadge: View {
+    let title: String
+    let color: Color
+
+    var body: some View {
+        Label(title, systemImage: PaperRecoveryIcon.symbolName)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .foregroundStyle(color)
+            .background(
+                Capsule()
+                    .fill(color.opacity(0.14))
+            )
     }
 }
 

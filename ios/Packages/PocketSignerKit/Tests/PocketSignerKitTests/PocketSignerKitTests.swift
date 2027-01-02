@@ -1599,4 +1599,27 @@ actor InMemoryCoreBridge: PocketSignerCoreProtocol {
             payloadBytes: toSign.count
         )
     }
+
+    func deriveArgon2idKey(
+        passphrase: Data,
+        salt: Data,
+        time: UInt32,
+        memoryKiB: UInt32,
+        threads: UInt8
+    ) async throws -> Data {
+        guard !passphrase.isEmpty, passphrase.count <= 4096 else {
+            throw PocketSignerCoreError.invalidData("passphrase length out of bounds")
+        }
+        guard salt.count == 16 else {
+            throw PocketSignerCoreError.invalidData("salt must be 16 bytes")
+        }
+        guard time == 3, memoryKiB == 65_536, threads == 4 else {
+            throw PocketSignerCoreError.invalidData("unsupported Argon2id profile")
+        }
+        // Deterministic stand-in for AppState unit tests; codec tests inject Task 1's golden vector directly.
+        var combined = Data(capacity: passphrase.count + salt.count)
+        combined.append(passphrase)
+        combined.append(salt)
+        return Data(SHA256.hash(data: combined))
+    }
 }

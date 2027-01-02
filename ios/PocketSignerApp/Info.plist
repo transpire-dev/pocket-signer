@@ -39,7 +39,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Camera access is used to scan Pocket Signer pairing QR codes displayed on your Mac.</string>
+	<string>Camera access is used to scan Pocket Signer pairing QR codes on your Mac and offline paper recovery QR codes.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID protects and unlocks your device-only SSH signing keys before signing.</string>
 	<key>UIApplicationSceneManifest</key>

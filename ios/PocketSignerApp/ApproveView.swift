@@ -33,11 +33,12 @@ struct ApproveView: View {
 struct ApproveContentView: View {
     @Bindable var appState: AppState
     var hasBottomTabBar: Bool = true
+    var showDragonsBanner: Bool = true
 
     var body: some View {
         Group {
             if appState.hosts.isEmpty {
-                if appState.history.isEmpty {
+                if appState.history.isEmpty && !(showDragonsBanner && RecoveryDragonsBanner.shouldShow(for: appState)) {
                     ContentUnavailableView(
                         "No Paired Macs",
                         systemImage: "desktopcomputer.trianglebadge.exclamationmark",
@@ -46,13 +47,18 @@ struct ApproveContentView: View {
                 } else {
                     ScrollView {
                         VStack(spacing: 16) {
+                            if showDragonsBanner && RecoveryDragonsBanner.shouldShow(for: appState) {
+                                RecoveryDragonsBanner(appState: appState)
+                            }
                             ContentUnavailableView(
                                 "No Paired Macs",
                                 systemImage: "desktopcomputer.trianglebadge.exclamationmark",
                                 description: Text(emptyHostsDescription)
                             )
-                            Divider()
-                            recentActivitySection
+                            if !appState.history.isEmpty {
+                                Divider()
+                                recentActivitySection
+                            }
                         }
                         .padding()
                     }
@@ -60,6 +66,9 @@ struct ApproveContentView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 12) {
+                        if showDragonsBanner && RecoveryDragonsBanner.shouldShow(for: appState) {
+                            RecoveryDragonsBanner(appState: appState)
+                        }
                         hostPickerBar
                         if appState.pendingRequests.isEmpty {
                             ContentUnavailableView(
@@ -79,7 +88,8 @@ struct ApproveContentView: View {
                                 ApprovalCard(
                                     pending: pending,
                                     isHighlighted: pending.challenge.requestID == appState.highlightedRequestID,
-                                    storageBackend: storageBackend(for: pending),
+                                    storageBackend: appState.storageBackend(for: pending),
+                                    provenance: appState.provenance(for: pending),
                                     isBusy: appState.isBusy,
                                     onApprove: {
                                         Task { await appState.approve(pending: pending) }
@@ -164,13 +174,6 @@ struct ApproveContentView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-
-    private func storageBackend(for pending: PendingView) -> KeyStorageBackend {
-        if let keyID = pending.keyID, let backend = appState.keyBackends[keyID] {
-            return backend
-        }
-        return .keychainDeviceOnly
     }
 
     private var recentActivitySection: some View {
@@ -304,13 +307,22 @@ private struct ApprovalCard: View {
     let pending: PendingView
     let isHighlighted: Bool
     let storageBackend: KeyStorageBackend
+    let provenance: KeyProvenance
     let isBusy: Bool
     let onApprove: () -> Void
     let onReject: () -> Void
 
+    private var isPaperRecovery: Bool {
+        provenance == .paperRecovery
+    }
+
     var body: some View {
         let fields = pending.summary.displayFields
         VStack(alignment: .leading, spacing: 10) {
+            if isPaperRecovery {
+                paperRecoveryWarningStrip
+            }
+
             if pending.summary.highRisk {
                 highRiskBanner
             }
@@ -409,9 +421,14 @@ private struct ApprovalCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(pending.keyLabel ?? pending.challenge.algorithm)
                         .font(.caption.weight(.semibold))
+                    if isPaperRecovery {
+                        Label("Paper Recovery (Temp)", systemImage: PaperRecoveryIcon.symbolName)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.red)
+                    }
                     Label(storageBackend.badgeTitle, systemImage: storageBackend.systemImageName)
                         .font(.caption2)
-                        .foregroundStyle(storageBackend == .secureEnclave ? .green : .secondary)
+                        .foregroundStyle(isPaperRecovery ? .red : (storageBackend == .secureEnclave ? .green : .secondary))
                 }
                 Spacer()
                 if pending.challenge.expiresAt <= Date() {
@@ -440,10 +457,8 @@ private struct ApprovalCard: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(pending.summary.highRisk ? .red : .accentColor)
-                .accessibilityLabel(
-                    pending.summary.highRisk ? "Approve High-Risk Request with Face ID" : "Approve with Face ID"
-                )
+                .tint((pending.summary.highRisk || isPaperRecovery) ? .red : .accentColor)
+                .accessibilityLabel(approveAccessibilityLabel)
                 .disabled(isBusy)
             }
         }
@@ -458,10 +473,33 @@ private struct ApprovalCard: View {
                 .stroke(
                     isHighlighted
                         ? Color.accentColor
-                        : (pending.summary.highRisk ? Color.red : Color.secondary.opacity(0.2)),
-                    lineWidth: isHighlighted || pending.summary.highRisk ? 2 : 1
+                        : ((pending.summary.highRisk || isPaperRecovery) ? Color.red : Color.secondary.opacity(0.2)),
+                    lineWidth: (isHighlighted || pending.summary.highRisk || isPaperRecovery) ? 2 : 1
                 )
         )
+    }
+
+    private var approveAccessibilityLabel: String {
+        if pending.summary.highRisk && isPaperRecovery {
+            return "Approve High-Risk Request with Temporary Paper Recovery Key and Face ID"
+        }
+        if isPaperRecovery {
+            return "Approve with Temporary Paper Recovery Key and Face ID"
+        }
+        return pending.summary.highRisk ? "Approve High-Risk Request with Face ID" : "Approve with Face ID"
+    }
+
+    private var paperRecoveryWarningStrip: some View {
+        HStack(spacing: 8) {
+            Image(systemName: PaperRecoveryIcon.symbolName)
+                .font(.subheadline)
+            Text("Signing with Temporary Paper Recovery Key (Keychain Device-Only)")
+                .font(.caption.weight(.bold))
+        }
+        .foregroundStyle(.white)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.red))
     }
 
     private var highRiskBanner: some View {

@@ -30,6 +30,16 @@ import (
 	"unsafe"
 
 	"github.com/transpire-dev/pocket-signer/mobile"
+	"golang.org/x/crypto/argon2"
+)
+
+const (
+	psrecMaxPassphraseLen = 4096
+	psrecSaltLen          = 16
+	psrecOutKeyLen        = 32
+	psrecArgon2Time       = uint32(3)
+	psrecArgon2MemoryKiB  = uint32(65536)
+	psrecArgon2Threads    = uint8(4)
 )
 
 func main() {}
@@ -204,4 +214,67 @@ func ps_inspect_payload(
 	}
 	data, err := mobile.InspectPayload(buf, cToGoString(algo), cToGoString(fingerprint))
 	return returnJSON(data, err, errOut)
+}
+
+//export ps_argon2id_derive
+func ps_argon2id_derive(
+	passphrase *C.uint8_t,
+	passphraseLen C.int,
+	salt *C.uint8_t,
+	saltLen C.int,
+	timeCost C.uint32_t,
+	memoryKiB C.uint32_t,
+	threads C.uint8_t,
+	outKey *C.uint8_t,
+	outKeyLen C.int,
+	errOut **C.char,
+) C.int {
+	var outSlice []byte
+	if outKey != nil && outKeyLen > 0 {
+		outSlice = unsafe.Slice((*byte)(unsafe.Pointer(outKey)), int(outKeyLen))
+	}
+	succeeded := false
+	defer func() {
+		if !succeeded && outSlice != nil {
+			clear(outSlice)
+		}
+	}()
+
+	if passphrase == nil || passphraseLen < 1 || passphraseLen > psrecMaxPassphraseLen {
+		return returnStatus(fmt.Errorf("mobile cbridge: invalid passphrase length (must be 1..%d bytes)", psrecMaxPassphraseLen), errOut)
+	}
+	if salt == nil || saltLen != psrecSaltLen {
+		return returnStatus(fmt.Errorf("mobile cbridge: invalid salt length (must be %d bytes)", psrecSaltLen), errOut)
+	}
+	if outKey == nil || outKeyLen != psrecOutKeyLen {
+		return returnStatus(fmt.Errorf("mobile cbridge: invalid output key length (must be %d bytes)", psrecOutKeyLen), errOut)
+	}
+	if uint32(timeCost) != psrecArgon2Time || uint32(memoryKiB) != psrecArgon2MemoryKiB || uint8(threads) != psrecArgon2Threads {
+		return returnStatus(fmt.Errorf(
+			"mobile cbridge: unsupported argon2id parameters (time=%d memory_kib=%d threads=%d; require time=%d memory_kib=%d threads=%d)",
+			uint32(timeCost), uint32(memoryKiB), uint8(threads),
+			psrecArgon2Time, psrecArgon2MemoryKiB, psrecArgon2Threads,
+		), errOut)
+	}
+
+	passBytes, err := copyCBytes(passphrase, passphraseLen)
+	if err != nil {
+		return returnStatus(err, errOut)
+	}
+	defer clear(passBytes)
+
+	saltBytes, err := copyCBytes(salt, saltLen)
+	if err != nil {
+		return returnStatus(err, errOut)
+	}
+	defer clear(saltBytes)
+
+	derived := argon2.IDKey(passBytes, saltBytes, uint32(timeCost), uint32(memoryKiB), uint8(threads), psrecOutKeyLen)
+	defer clear(derived)
+	if len(derived) != psrecOutKeyLen {
+		return returnStatus(fmt.Errorf("mobile cbridge: unexpected argon2id output length %d", len(derived)), errOut)
+	}
+	copy(outSlice, derived)
+	succeeded = true
+	return returnStatus(nil, errOut)
 }

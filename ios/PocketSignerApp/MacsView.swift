@@ -25,6 +25,8 @@ struct MacsView: View {
                                 host: host,
                                 isSelected: host.id == appState.selectedHostID,
                                 localKeyCount: appState.keys.count,
+                                needsSync: appState.hostsNeedingSync.contains(host.id),
+                                syncError: appState.hostSyncErrors[host.id],
                                 isBusy: appState.isBusy,
                                 onSync: {
                                     Task { await appState.syncKeys(hostID: host.id) }
@@ -61,6 +63,8 @@ struct PairedHostRowView: View {
     let host: PairedHost
     let isSelected: Bool
     let localKeyCount: Int
+    let needsSync: Bool
+    let syncError: String?
     let isBusy: Bool
     let onSync: () -> Void
     let onSelect: () -> Void
@@ -93,8 +97,25 @@ struct PairedHostRowView: View {
             HostSyncStatusLabel(
                 syncedKeyCount: host.syncedKeyCount,
                 localKeyCount: localKeyCount,
-                lastSyncedAt: host.lastSyncedAt
+                lastSyncedAt: host.lastSyncedAt,
+                needsSync: needsSync
             )
+
+            if let syncError, !syncError.isEmpty {
+                Label {
+                    Text(syncError)
+                        .font(.caption2)
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
 
             HStack(spacing: 10) {
                 Button(action: onSync) {
@@ -121,6 +142,9 @@ struct PairMacSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var appState: AppState
     @State private var uriText: String
+    @State private var scannerWarning: String?
+    @State private var scannerResetToken = UUID()
+    @State private var hasScannedPairingQR = false
     @Binding var deviceName: String
 
     init(appState: AppState, initialURI: String, deviceName: Binding<String>) {
@@ -133,11 +157,40 @@ struct PairMacSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    QRScannerView { scanned in
-                        uriText = scanned
-                    }
+                    QRScannerView(
+                        mode: .pairing,
+                        resetToken: scannerResetToken,
+                        onScan: { scanned in
+                            scannerWarning = nil
+                            hasScannedPairingQR = true
+                            uriText = scanned
+                        },
+                        onRejectedScan: { message in
+                            scannerWarning = message
+                        }
+                    )
                     .frame(height: 260)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
+
+                    if let scannerWarning {
+                        Label(scannerWarning, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    if hasScannedPairingQR {
+                        Button {
+                            hasScannedPairingQR = false
+                            scannerWarning = nil
+                            scannerResetToken = UUID()
+                        } label: {
+                            Label("Scan Again", systemImage: "qrcode.viewfinder")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
 
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Device Name (shown on Mac)")
@@ -190,8 +243,12 @@ struct PairMacSheet: View {
                     }
                 }
             }
+            .onChange(of: uriText) { _, _ in
+                scannerWarning = nil
+            }
             .onChange(of: appState.pendingPairingURI) { _, newValue in
                 if let newValue {
+                    scannerWarning = nil
                     uriText = newValue.rawURI
                 }
             }
@@ -203,6 +260,7 @@ struct HostSyncStatusLabel: View {
     let syncedKeyCount: Int?
     let localKeyCount: Int
     let lastSyncedAt: Date?
+    let needsSync: Bool
 
     var body: some View {
         let state = displayState
@@ -212,6 +270,18 @@ struct HostSyncStatusLabel: View {
     }
 
     private var displayState: (text: String, symbol: String, color: Color) {
+        if needsSync {
+            if let syncedKeyCount {
+                if syncedKeyCount > localKeyCount {
+                    return ("Needs sync (Mac has \(syncedKeyCount), device has \(localKeyCount))", "exclamationmark.triangle.fill", .orange)
+                }
+                if syncedKeyCount < localKeyCount {
+                    let localUnit = localKeyCount == 1 ? "key" : "keys"
+                    return ("Needs sync (\(syncedKeyCount) of \(localKeyCount) \(localUnit))", "exclamationmark.triangle.fill", .orange)
+                }
+            }
+            return ("Needs sync", "exclamationmark.triangle.fill", .orange)
+        }
         guard let syncedKeyCount else {
             return ("Sync status unknown", "arrow.triangle.2.circlepath", .secondary)
         }

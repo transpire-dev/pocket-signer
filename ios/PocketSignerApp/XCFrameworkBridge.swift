@@ -8,13 +8,19 @@ import PocketSignerKit
 /// Live `PocketSignerCoreProtocol` backed by the static Go `PocketSignerCore.xcframework`.
 /// Runs CGo calls on a concurrent background dispatch queue (`mobile/bridge.go` and `signer.Engine`
 /// are internally mutex-protected; `initialize` runs with a `.barrier` flag so long-poll requests
-/// never head-of-line block approvals, rejections, or key syncs), always frees C strings with
-/// `ps_free_string`, and wipes transient private envelope buffers immediately after `ps_approve_with_key`.
+/// never head-of-line block approvals, rejections, or key syncs), isolates `ps_argon2id_derive` on
+/// a dedicated serial `kdfQueue` so 64 MiB Argon2id derivations never overlap, always frees C
+/// strings with `ps_free_string`, and wipes transient passphrase and private envelope buffers
+/// immediately after CGo calls return.
 final class XCFrameworkBridge: PocketSignerCoreProtocol, @unchecked Sendable {
     private let queue = DispatchQueue(
         label: "org.pocketsigner.cbridge",
         qos: .userInitiated,
         attributes: .concurrent
+    )
+    private let kdfQueue = DispatchQueue(
+        label: "org.pocketsigner.cbridge.kdf",
+        qos: .userInitiated
     )
 
     func initialize(stateDir: String, derpMapURL: String?) async throws {
@@ -234,6 +240,70 @@ final class XCFrameworkBridge: PocketSignerCoreProtocol, @unchecked Sendable {
             }
         }
         return try PocketSignerJSON.makeDecoder().decode(PayloadSummary.self, from: jsonData)
+    }
+
+    func deriveArgon2idKey(
+        passphrase: Data,
+        salt: Data,
+        time: UInt32,
+        memoryKiB: UInt32,
+        threads: UInt8
+    ) async throws -> Data {
+        guard let passphraseLen = Int32(exactly: passphrase.count),
+              let saltLen = Int32(exactly: salt.count) else {
+            throw PocketSignerCoreError.invalidData("Argon2id input buffer length exceeds Int32 range")
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            kdfQueue.async {
+                var passphraseCopy = passphrase.withUnsafeBytes { Data($0) }
+                defer { zeroize(&passphraseCopy) }
+
+                var outKey = Data(count: 32)
+                var succeeded = false
+                defer {
+                    if !succeeded {
+                        zeroize(&outKey)
+                    }
+                }
+
+                var errPtr: UnsafeMutablePointer<CChar>?
+                defer {
+                    if let errPtr {
+                        ps_free_string(errPtr)
+                    }
+                }
+
+                let rc = passphraseCopy.withUnsafeBytes { (passRaw: UnsafeRawBufferPointer) in
+                    let passPtr = passRaw.bindMemory(to: UInt8.self).baseAddress
+                    return salt.withUnsafeBytes { (saltRaw: UnsafeRawBufferPointer) in
+                        let saltPtr = saltRaw.bindMemory(to: UInt8.self).baseAddress
+                        return outKey.withUnsafeMutableBytes { outRaw in
+                            let outPtr = outRaw.bindMemory(to: UInt8.self).baseAddress
+                            return ps_argon2id_derive(
+                                passPtr,
+                                passphraseLen,
+                                saltPtr,
+                                saltLen,
+                                time,
+                                memoryKiB,
+                                threads,
+                                outPtr,
+                                Int32(outRaw.count),
+                                &errPtr
+                            )
+                        }
+                    }
+                }
+
+                if rc == 0 {
+                    succeeded = true
+                    continuation.resume(returning: outKey)
+                } else {
+                    let message = errPtr.map { String(cString: $0) } ?? "PocketSignerCore error (code \(rc))"
+                    continuation.resume(throwing: PocketSignerCoreError.bridgeFailure(message))
+                }
+            }
+        }
     }
 
     // MARK: - C ABI Helpers

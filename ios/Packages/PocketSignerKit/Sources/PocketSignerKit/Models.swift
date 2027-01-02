@@ -90,6 +90,140 @@ public enum KeyStorageBackend: String, Codable, Sendable, Equatable {
     }
 }
 
+public enum KeyProvenance: String, Codable, Sendable, Equatable {
+    case generated = "generated"
+    case paperRecovery = "paper_recovery"
+}
+
+public enum RecoveryKeyLifecycleState: String, Codable, Sendable, Equatable {
+    case importing = "importing"
+    case active = "active"
+    case wiping = "wiping"
+}
+
+public struct ActiveRecoveryKeyRecord: Codable, Sendable, Equatable {
+    public let keyID: String
+    public let fingerprint: String
+    public var state: RecoveryKeyLifecycleState
+    public let loadedAt: Date
+
+    public init(
+        keyID: String,
+        fingerprint: String,
+        state: RecoveryKeyLifecycleState,
+        loadedAt: Date
+    ) {
+        self.keyID = keyID
+        self.fingerprint = fingerprint
+        self.state = state
+        self.loadedAt = loadedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case keyID = "key_id"
+        case fingerprint
+        case state
+        case loadedAt = "loaded_at"
+    }
+}
+
+public struct PaperBackupRecord: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public var label: String
+    public let algorithm: String
+    public let publicKeyBlob: Data
+    public let fingerprint: String
+    public let createdAt: Date
+    public var lastVerifiedAt: Date
+
+    public init(
+        id: String,
+        label: String,
+        algorithm: String,
+        publicKeyBlob: Data,
+        fingerprint: String,
+        createdAt: Date,
+        lastVerifiedAt: Date
+    ) {
+        self.id = id
+        self.label = label
+        self.algorithm = algorithm
+        self.publicKeyBlob = publicKeyBlob
+        self.fingerprint = fingerprint
+        self.createdAt = createdAt
+        self.lastVerifiedAt = lastVerifiedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case label
+        case algorithm
+        case publicKeyBlob = "public_key_blob"
+        case fingerprint
+        case createdAt = "created_at"
+        case lastVerifiedAt = "last_verified_at"
+    }
+
+    public var authorizedKeyLine: String {
+        let base64 = publicKeyBlob.base64EncodedString()
+        let cleanedLabel = label
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanedLabel.isEmpty {
+            return "\(algorithm) \(base64)"
+        }
+        return "\(algorithm) \(base64) \(cleanedLabel)"
+    }
+
+    public func certAuthorityLine(principals: String) -> String {
+        let cleanedPrincipals = principals
+            .replacingOccurrences(of: "\\", with: "")
+            .replacingOccurrences(of: "\"", with: "")
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return "restrict,pty,cert-authority,principals=\"\(cleanedPrincipals)\" \(authorizedKeyLine)"
+    }
+}
+
+public enum KeyLabelValidationError: Error, LocalizedError, Equatable, Sendable {
+    case empty
+    case containsNewline
+    case tooLong(max: Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case .empty:
+            return "Key label cannot be empty."
+        case .containsNewline:
+            return "Key label cannot contain newline characters."
+        case .tooLong(let max):
+            return "Key label must be at most \(max) characters."
+        }
+    }
+}
+
+public enum KeyLabelValidator {
+    public static let maxLength = 64
+
+    public static func validate(_ raw: String) throws -> String {
+        // Check unicodeScalars before trimming because "\r\n" is a single Character
+        // and trimming would otherwise hide leading/trailing newlines.
+        if raw.unicodeScalars.contains(where: { $0 == "\r" || $0 == "\n" }) {
+            throw KeyLabelValidationError.containsNewline
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw KeyLabelValidationError.empty
+        }
+        guard trimmed.count <= maxLength else {
+            throw KeyLabelValidationError.tooLong(max: maxLength)
+        }
+        return trimmed
+    }
+}
+
 public enum AppTab: String, Sendable, Hashable, CaseIterable {
     case approve
     case keys

@@ -134,13 +134,13 @@ hide:
   </a>
   <a class="ps-card" href="how-to/backup-and-recovery.html">
     <strong>Back up and recover keys</strong>
-    <span>Enroll an independent backup key, understand Face ID/iCloud limits, and revoke a lost phone.</span>
+    <span>Create an offline paper recovery sheet, enroll an independent backup key, and recover from a lost phone.</span>
   </a>
 </div>
 
 ## Reference & explanation
 
-- [Algorithms and compatibility](reference/algorithms.md) & [CLI and configuration](reference/cli.md) — exact flags, `config.json` defaults, and webhook formats.
+- [Algorithms and compatibility](reference/algorithms.md), [CLI and configuration](reference/cli.md), & [Paper recovery format (`PSREC1`)](reference/paper-recovery-format.md) — exact flags, `config.json` defaults, webhook formats, and offline recovery specification.
 - [How Pocket Signer works](explanation/how-pocket-signer-works.md) & [Security model](explanation/security-model.md) — `tailcat`, DERP relays, short-lived certificates, and iPhone vs. YubiKey trade-offs.
 
 Building the iOS app from source, running the headless simulator, writing inspection extensions, and cutting releases live under the **Developing Pocket Signer** tab.

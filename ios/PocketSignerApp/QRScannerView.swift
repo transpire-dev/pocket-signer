@@ -2,14 +2,35 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import AVFoundation
+import CryptoKit
+import PocketSignerKit
 import SwiftUI
 import UIKit
 
-/// Camera QR scanner using `AVCaptureSession` with graceful fallback on Simulator or
-/// when camera access is denied.
+/// Mode-isolated camera QR scanner using `AVCaptureSession`. Rejects wrong-mode
+/// QR codes before invoking `onScan`, stops capture immediately on acceptance,
+/// and supports explicit retry via `resetToken`.
 struct QRScannerView: View {
+    // Stable sentinel so callers omitting `resetToken` don't reset the scanner on parent re-renders.
+    static let defaultResetToken = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+
+    let mode: QRScannerMode
+    let resetToken: UUID
     let onScan: (String) -> Void
+    let onRejectedScan: ((String) -> Void)?
     @State private var permissionDenied = false
+
+    init(
+        mode: QRScannerMode,
+        resetToken: UUID = Self.defaultResetToken,
+        onScan: @escaping (String) -> Void,
+        onRejectedScan: ((String) -> Void)? = nil
+    ) {
+        self.mode = mode
+        self.resetToken = resetToken
+        self.onScan = onScan
+        self.onRejectedScan = onRejectedScan
+    }
 
     var body: some View {
         #if targetEnvironment(simulator)
@@ -22,7 +43,7 @@ struct QRScannerView: View {
                     .foregroundStyle(.secondary)
                 Text("Camera unavailable on Simulator")
                     .font(.subheadline.weight(.medium))
-                Text("Paste the pocketsigner://pair URI from 'pocket-signer pair' below.")
+                Text(simulatorFallbackMessage)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -40,7 +61,7 @@ struct QRScannerView: View {
                         .foregroundStyle(.secondary)
                     Text("Camera access denied")
                         .font(.subheadline.weight(.medium))
-                    Text("Enable Camera in iOS Settings or paste the pairing URI manually below.")
+                    Text(permissionDeniedMessage)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -49,27 +70,66 @@ struct QRScannerView: View {
             }
         } else {
             CameraQRViewControllerRepresentable(
+                mode: mode,
+                resetToken: resetToken,
                 onScan: onScan,
+                onRejectedScan: onRejectedScan,
                 onPermissionDenied: { permissionDenied = true }
             )
         }
         #endif
     }
+
+    private var simulatorFallbackMessage: String {
+        switch mode {
+        case .pairing:
+            return "Paste the pocketsigner://pair URI from 'pocket-signer pair' below."
+        case .paperRecovery:
+            return "Enter the PSREC1 recovery code manually below."
+        }
+    }
+
+    private var permissionDeniedMessage: String {
+        switch mode {
+        case .pairing:
+            return "Enable Camera in iOS Settings or paste the pairing URI manually below."
+        case .paperRecovery:
+            return "Enable Camera in iOS Settings or enter the recovery code manually below."
+        }
+    }
 }
 
 #if !targetEnvironment(simulator)
 private struct CameraQRViewControllerRepresentable: UIViewControllerRepresentable {
+    let mode: QRScannerMode
+    let resetToken: UUID
     let onScan: (String) -> Void
+    let onRejectedScan: ((String) -> Void)?
     let onPermissionDenied: () -> Void
 
     func makeUIViewController(context: Context) -> CameraQRViewController {
         let vc = CameraQRViewController()
+        vc.mode = mode
+        vc.resetToken = resetToken
         vc.onScan = onScan
+        vc.onRejectedScan = onRejectedScan
         vc.onPermissionDenied = onPermissionDenied
         return vc
     }
 
-    func updateUIViewController(_ uiViewController: CameraQRViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: CameraQRViewController, context: Context) {
+        uiViewController.onScan = onScan
+        uiViewController.onRejectedScan = onRejectedScan
+        uiViewController.onPermissionDenied = onPermissionDenied
+
+        if uiViewController.mode != mode {
+            uiViewController.mode = mode
+            uiViewController.clearLastRejected()
+        }
+        if uiViewController.resetToken != resetToken {
+            uiViewController.reset(for: resetToken)
+        }
+    }
 }
 
 private final class CaptureSessionRunner: @unchecked Sendable {
@@ -95,7 +155,10 @@ private final class CaptureSessionRunner: @unchecked Sendable {
 
 @MainActor
 private final class CameraQRViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+    var mode: QRScannerMode = .pairing
+    var resetToken: UUID = UUID()
     var onScan: ((String) -> Void)?
+    var onRejectedScan: ((String) -> Void)?
     var onPermissionDenied: (() -> Void)?
 
     private let runner = CaptureSessionRunner()
@@ -103,7 +166,10 @@ private final class CameraQRViewController: UIViewController, AVCaptureMetadataO
     private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     private var rotationObservation: NSKeyValueObservation?
     private var didConfigure = false
-    private var lastScanned: String?
+    private var hasAccepted = false
+    private var isViewActive = false
+    // Store only a SHA-256 digest of the last rejected payload to avoid retaining raw recovery codes.
+    private var lastRejectedHash: SHA256.Digest?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -113,9 +179,12 @@ private final class CameraQRViewController: UIViewController, AVCaptureMetadataO
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        isViewActive = true
         if didConfigure {
             attachRotationObserverIfNeeded()
-            runner.start()
+            if !hasAccepted {
+                runner.start()
+            }
         }
     }
 
@@ -129,9 +198,23 @@ private final class CameraQRViewController: UIViewController, AVCaptureMetadataO
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        isViewActive = false
         rotationObservation?.invalidate()
         rotationObservation = nil
         runner.stop()
+    }
+
+    func clearLastRejected() {
+        lastRejectedHash = nil
+    }
+
+    func reset(for newToken: UUID) {
+        resetToken = newToken
+        hasAccepted = false
+        lastRejectedHash = nil
+        if didConfigure && view.window != nil {
+            runner.start()
+        }
     }
 
     private func attachRotationObserverIfNeeded() {
@@ -179,7 +262,9 @@ private final class CameraQRViewController: UIViewController, AVCaptureMetadataO
 
     private func configureAndStartSession() {
         guard !didConfigure else {
-            runner.start()
+            if !hasAccepted {
+                runner.start()
+            }
             return
         }
         let session = runner.session
@@ -206,7 +291,27 @@ private final class CameraQRViewController: UIViewController, AVCaptureMetadataO
         attachRotationObserverIfNeeded()
         didConfigure = true
 
-        runner.start()
+        if !hasAccepted {
+            runner.start()
+        }
+    }
+
+    private func handleScannedValue(_ value: String) {
+        guard isViewActive, !hasAccepted else { return }
+
+        switch QRScannerFilter.accept(value, mode: mode) {
+        case .success(let accepted):
+            hasAccepted = true
+            lastRejectedHash = nil
+            runner.stop()
+            onScan?(accepted)
+
+        case .failure(let error):
+            let digest = SHA256.hash(data: Data(value.utf8))
+            guard digest != lastRejectedHash else { return }
+            lastRejectedHash = digest
+            onRejectedScan?(error.localizedDescription)
+        }
     }
 
     nonisolated func metadataOutput(
@@ -219,10 +324,8 @@ private final class CameraQRViewController: UIViewController, AVCaptureMetadataO
               let value = obj.stringValue else {
             return
         }
-        Task { @MainActor in
-            guard value != self.lastScanned else { return }
-            self.lastScanned = value
-            self.onScan?(value)
+        MainActor.assumeIsolated {
+            self.handleScannedValue(value)
         }
     }
 }
