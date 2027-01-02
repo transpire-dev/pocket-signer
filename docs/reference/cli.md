@@ -64,6 +64,38 @@ pocket-signer cert mint [flags]
 | `--socket PATH` | *(from `config.json`)* | Override SSH agent Unix socket path. |
 | `--control-socket PATH` | *(from `config.json`)* | Override control Unix socket path. |
 
+### `cert recovery-ca`
+
+Generate an independent, passphrase-encrypted offline software CA for break-glass access. Refuses to overwrite `--out` or its `.pub` file. Interactive terminal passphrase prompt is required.
+
+```text
+pocket-signer cert recovery-ca --out PATH --principals LIST [--type ALGO]
+```
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--out PATH` | *(required)* | Encrypted CA private key path (`0600`); public key written to `PATH.pub` (`0644`). |
+| `--type ALGO` | `p384` | CA key type: `p384`, `mldsa44-ed25519` (OpenSSH 10.6+), or `mldsa87-p384` (OpenSSH 10.7+). Existing Ed25519 CA backups remain restorable. |
+| `--principals LIST` | *(required)* | Comma-separated literal account principals embedded in the printed `cert-authority` enrollment line. |
+
+### `cert recovery-mint`
+
+Restore an encrypted recovery CA, mint a fresh ephemeral certified login key, and load only that certified key into a local agent.
+
+```text
+pocket-signer cert recovery-mint --ca PATH --principals LIST [flags]
+```
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--ca PATH` | *(required)* | Encrypted CA private key path (`0600`), or `-` to read the encrypted PEM from stdin. |
+| `--ca-fingerprint FINGERPRINT` | *(optional)* | Expected CA `SHA256:...` fingerprint; rejects a mismatched restored CA. |
+| `--type ALGO` | `ed25519` | Ephemeral subject key type: `ed25519` or `p384`. |
+| `--principals LIST` | *(required)* | Comma-separated literal account principals. |
+| `--valid-for DURATION` | `1h` | Certificate lifetime, whole seconds from `1m` to `12h`. |
+| `--socket PATH` | `SSH_AUTH_SOCK` | Conventional SSH agent socket. |
+| `--control-socket PATH` | *(none)* | Explicit Pocket Signer control socket instead of a standard ssh-agent. |
+
 ### `devices`
 
 Manage paired iOS/iPadOS devices.

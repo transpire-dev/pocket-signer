@@ -8,8 +8,6 @@ import (
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha512"
-	"encoding/binary"
-	"encoding/pem"
 	"errors"
 	"fmt"
 
@@ -20,9 +18,9 @@ const (
 	mldsa44PubSize     = 1312
 	mldsa44SigSize     = 2420
 	mldsa44SeedSize    = 32
-	ed25519PubSize     = ed25519.PublicKeySize  // 32
-	ed25519SigSize     = ed25519.SignatureSize  // 64
-	ed25519SeedSize    = ed25519.SeedSize       // 32
+	ed25519PubSize     = ed25519.PublicKeySize // 32
+	ed25519SigSize     = ed25519.SignatureSize // 64
+	ed25519SeedSize    = ed25519.SeedSize      // 32
 	hybridPubSize      = mldsa44PubSize + ed25519PubSize
 	hybridSigSize      = mldsa44SigSize + ed25519SigSize
 	hybridEnvelopeSize = mldsa44SeedSize + ed25519SeedSize
@@ -193,65 +191,5 @@ func verifyMLDSA44Ed25519(pubBlob, data []byte, sig *ssh.Signature) error {
 }
 
 func marshalMLDSA44Ed25519PrivateKeyPEM(envelope []byte, comment string) ([]byte, error) {
-	pubBlob, rawPub, err := deriveMLDSA44Ed25519PublicKey(envelope)
-	if err != nil {
-		return nil, err
-	}
-
-	envCopy := make([]byte, hybridEnvelopeSize)
-	copy(envCopy, envelope)
-	defer clear(envCopy)
-
-	var checkBytes [4]byte
-	if _, err := rand.Read(checkBytes[:]); err != nil {
-		return nil, fmt.Errorf("generate checkint: %w", err)
-	}
-	checkInt := binary.BigEndian.Uint32(checkBytes[:])
-
-	privInner := ssh.Marshal(struct {
-		Check1  uint32
-		Check2  uint32
-		KeyType string
-		Pub     []byte
-		Priv    []byte
-		Comment string
-	}{
-		Check1:  checkInt,
-		Check2:  checkInt,
-		KeyType: AlgoMLDSA44Ed25519,
-		Pub:     rawPub,
-		Priv:    envCopy,
-		Comment: comment,
-	})
-	defer clear(privInner)
-
-	// OpenSSH unencrypted private key section pads with 1, 2, ... to an 8-byte boundary.
-	const blockSize = 8
-	for i := byte(1); len(privInner)%blockSize != 0; i++ {
-		privInner = append(privInner, i)
-	}
-
-	outer := make([]byte, 0, len("openssh-key-v1\x00")+len(pubBlob)+len(privInner)+64)
-	outer = append(outer, "openssh-key-v1\x00"...)
-	outer = append(outer, ssh.Marshal(struct {
-		CipherName string
-		KdfName    string
-		KdfOpts    string
-		NumKeys    uint32
-		PubKey     []byte
-		PrivBlock  []byte
-	}{
-		CipherName: "none",
-		KdfName:    "none",
-		KdfOpts:    "",
-		NumKeys:    1,
-		PubKey:     pubBlob,
-		PrivBlock:  privInner,
-	})...)
-	defer clear(outer)
-
-	return pem.EncodeToMemory(&pem.Block{
-		Type:  "OPENSSH PRIVATE KEY",
-		Bytes: outer,
-	}), nil
+	return marshalHybridPrivateKeyPEM(AlgoMLDSA44Ed25519, envelope, comment, nil)
 }

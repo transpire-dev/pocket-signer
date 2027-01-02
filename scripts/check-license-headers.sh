@@ -94,6 +94,14 @@ fi
 has_header() {
     local file="$1"
     local top
+    # The upstream Go bcrypt_pbkdf implementation retains its BSD license.
+    if [[ "${file}" == "internal/crypto/bcrypt_pbkdf/bcrypt_pbkdf.go" ]]; then
+        top="$(head -n 10 "${file}")"
+        printf '%s\n' "${top}" | grep -q "Copyright 2014 The Go Authors" &&
+            printf '%s\n' "${top}" | grep -q "SPDX-License-Identifier: BSD-3-Clause" &&
+            [[ -f internal/crypto/bcrypt_pbkdf/LICENSE ]]
+        return
+    fi
     top="$(head -n 10 "${file}")"
     printf '%s\n' "${top}" | grep -q "Copyright " &&
         printf '%s\n' "${top}" | grep -q "SPDX-License-Identifier: ${SPDX_ID}"
