@@ -2,7 +2,8 @@
 # Copyright 2027 Gavin Carothers
 # SPDX-License-Identifier: Apache-2.0
 #
-# Determine whether ios/ changed for GitHub Actions CI gating.
+# Determine whether ios/ or watched user-facing docs/ (docs/explanation/,
+# docs/how-to/, docs/reference/) changed for GitHub Actions CI gating.
 # Writes `ios=true` or `ios=false` to $GITHUB_OUTPUT (or stdout if unset).
 # Fails open to `ios=true` whenever git history cannot be diffed cleanly.
 set -euo pipefail
@@ -32,7 +33,7 @@ else
   range="${push_before}..${head_sha}"
 fi
 
-if ! changed=$(git diff --name-only "$range" -- ios/); then
+if ! changed=$(git diff --name-only "$range" -- ios/ docs/explanation/ docs/how-to/ docs/reference/); then
   echo "ios=true" >> "$out_file"
 elif [[ -n "$changed" ]]; then
   echo "ios=true" >> "$out_file"

@@ -29,6 +29,14 @@ targets:
         excludes:
           - Info.plist
           - PocketSignerPush.entitlements
+      - path: ../docs/explanation/how-pocket-signer-works.md
+        buildPhase: resources
+      - path: ../docs/explanation/security-model.md
+        buildPhase: resources
+      - path: ../docs/how-to/backup-and-recovery.md
+        buildPhase: resources
+      - path: ../docs/reference/algorithms.md
+        buildPhase: resources
     settings:
       base:
         PRODUCT_NAME: PocketSigner

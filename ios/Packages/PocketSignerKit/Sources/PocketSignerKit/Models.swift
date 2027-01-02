@@ -14,7 +14,7 @@ public enum KeyAlgorithm: String, Codable, Sendable, CaseIterable, Identifiable 
     public var displayName: String {
         switch self {
         case .mldsa87P384:
-            return "ML-DSA-87 + P-384 (Hybrid PQ)"
+            return "ML-DSA-87 + P-384 (Post-Quantum Hybrid)"
         case .p384:
             return "NIST P-384 (ECDSA)"
         case .p521:
@@ -27,11 +27,11 @@ public enum KeyAlgorithm: String, Codable, Sendable, CaseIterable, Identifiable 
     public var subtitle: String {
         switch self {
         case .mldsa87P384:
-            return "OpenSSH 10.7 post-quantum hybrid. Uses Secure Enclave on iOS 26+ hardware."
+            return "Recommended post-quantum hybrid (OpenSSH 10.7+). Uses Apple Secure Enclave on iOS 26+ hardware."
         case .p384:
-            return "Broad OpenSSH compatibility. Uses Secure Enclave when supported by hardware."
+            return "Broad compatibility for GitHub and OpenSSH < 10.7. Uses Apple Secure Enclave when supported."
         case .p521:
-            return "Higher-curve classical ECDSA stored in device-only biometric Keychain."
+            return "Classical NIST P-521 ECDSA stored in device-only biometric Keychain."
         case .mldsa44Ed25519:
             return "OpenSSH 10.6 compatibility hybrid stored in device-only biometric Keychain."
         }
