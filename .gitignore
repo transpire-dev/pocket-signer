@@ -12,3 +12,4 @@ ios/PocketSigner.xcodeproj
 /.cache/
 __pycache__/
 *.pyc
+.kata.local.toml
