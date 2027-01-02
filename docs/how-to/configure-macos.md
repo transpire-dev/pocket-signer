@@ -74,6 +74,7 @@ mkdir -p ~/Library/Logs/pocket-signer ~/Library/LaunchAgents
 chmod 700 ~/Library/Logs/pocket-signer
 
 POCKET_BIN="$(command -v pocket-signer)"
+test -n "${POCKET_BIN}" || { echo "pocket-signer not found in PATH" >&2; exit 1; }
 
 cat <<EOF > ~/Library/LaunchAgents/org.pocketsigner.agent.plist
 <?xml version="1.0" encoding="UTF-8"?>
@@ -129,10 +130,18 @@ If you already use Secretive, 1Password, or Apple's built-in `ssh-agent`, opt in
 ```sshconfig
 Host my-server *.example.internal
   IdentityAgent ~/.config/pocket-signer/agent.sock
-  IdentitiesOnly yes
 
 Host github.com
   IdentityAgent ~/.config/pocket-signer/agent.sock
+```
+
+Do not add `IdentitiesOnly yes` unless you also set `IdentityFile` to a local `.pub` file — on its own, `IdentitiesOnly yes` tells OpenSSH to ignore agent-only keys and in-RAM daily certificates. If you already have an older `~/.ssh/id_ed25519` registered on GitHub and want to force `github.com` to use your Pocket Signer key, save the `ecdsa-sha2-nistp384` public key to `~/.ssh/pocket-signer.pub` and pair `IdentityFile` with `IdentitiesOnly yes`:
+
+```sshconfig
+Host github.com
+  IdentityAgent ~/.config/pocket-signer/agent.sock
+  IdentityFile ~/.ssh/pocket-signer.pub
+  IdentitiesOnly yes
 ```
 
 Use `Host *` if you want Pocket Signer as the default agent for all SSH connections.

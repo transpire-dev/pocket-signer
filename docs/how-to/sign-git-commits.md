@@ -27,12 +27,13 @@ EOF
 git config --global gpg.format ssh
 git config --global user.signingkey ~/.ssh/pocket-signer.pub
 git config --global commit.gpgsign true
+git config --global tag.gpgsign true   # also sign annotated tags (`git tag -s`)
 ```
 
-If you are signing with **`ssh-mldsa87-p384`**, point Git at OpenSSH 10.7+ `ssh-keygen` (replace with `/opt/homebrew/bin/ssh-keygen` on Apple Silicon or `/usr/local/bin/ssh-keygen` on Intel macOS if `ssh-keygen` in `PATH` is older):
+If you are signing with **`ssh-mldsa87-p384`**, point Git explicitly at OpenSSH 10.7+ `ssh-keygen` (on macOS, Homebrew installs it at `/opt/homebrew/bin/ssh-keygen` on Apple Silicon or `/usr/local/bin/ssh-keygen` on Intel):
 
 ```bash
-git config --global gpg.ssh.program "$(command -v ssh-keygen)"
+git config --global gpg.ssh.program /opt/homebrew/bin/ssh-keygen
 ```
 
 ## 3. Point Git at Pocket Signer's agent socket
@@ -46,7 +47,7 @@ Git invokes `ssh-keygen -Y sign`, which reads `SSH_AUTH_SOCK` (not `~/.ssh/confi
 SSH_AUTH_SOCK=~/.config/pocket-signer/agent.sock git commit -m "docs: update guide"
 ```
 
-When you run `git commit`, open Pocket Signer on your iPhone within the 90-second approval window and approve with Face ID. OpenSSH signs a SHA-512 digest of the commit object (`SSHSIG`), so the phone shows the `git` namespace, digest, and signing key fingerprint.
+When you run `git commit` (or `git tag -s`), open Pocket Signer on your iPhone within the 90-second approval window and approve with Face ID. Because OpenSSH's `SSHSIG` protocol sends only the `git` namespace and a SHA-512 hash of the commit or tag object (not the commit message or diff text), the phone confirms that you are signing a Git object rather than an SSH login or certificate, alongside the digest and signing key fingerprint.
 
 <figure class="ps-screenshot-single">
   <button type="button" class="ps-zoom-trigger" commandfor="zoom-git-approve" command="show-modal" aria-label="Enlarge Git commit signing approval screenshot">
@@ -58,7 +59,7 @@ When you run `git commit`, open Pocket Signer on your iPhone within the 90-secon
       loading="lazy"
     />
   </button>
-  <figcaption>Phone-verified Git commit signing approval screen on iPhone (click to enlarge).</figcaption>
+  <figcaption>Phone-verified Git commit signing approval screen on iPhone (shown with an <code>ssh-mldsa87-p384</code> key; use <code>ecdsa-sha2-nistp384</code> for GitHub's Verified badge — click to enlarge).</figcaption>
   <dialog id="zoom-git-approve" class="ps-lightbox" closedby="any" aria-label="Full-size screenshot: Git commit signing approval">
     <div class="ps-lightbox-frame">
       <button type="button" class="ps-lightbox-close" commandfor="zoom-git-approve" command="close">Close</button>

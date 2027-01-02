@@ -39,12 +39,12 @@ cert-authority,principals="alice" ssh-mldsa87-p384 AAAA... iPhone Primary
 restrict,pty,cert-authority,principals="alice" ssh-mldsa87-p384 AAAA... Paper Recovery Key
 ```
 
-  If you use host-wide `TrustedUserCAKeys` in `/etc/ssh/sshd_config`, add the raw public key line without `authorized_keys` options.
-- **GitHub / GitLab:** add the backup public key as a second Authentication Key (and Signing Key if needed).
+  The `restrict,pty,` prefix on the backup CA line limits break-glass certificates to an interactive shell (disabling port, agent, and X11 forwarding). If you use host-wide `TrustedUserCAKeys` in `/etc/ssh/sshd_config`, add the raw public key line without `authorized_keys` options.
+- **GitHub / GitLab:** add an **Option B** or **Option C** backup key (`ecdsa-sha2-nistp384` or `ed25519`) as a second Authentication Key (and Signing Key if needed). GitHub does not yet accept `ssh-mldsa87-p384` keys from Option A (`PSREC1`).
 
 ### Test your paper backup before relying on it
 
-Pocket Signer tracks **Sheet Verified** (`lastVerifiedAt`, shown as `"Sheet Verified — Enroll & Test"`). Confirming server acceptance (**Enrollment Tested**) is a manual login check you perform yourself:
+Pocket Signer tracks **Sheet Verified** (shown as `"Sheet Verified — Enroll & Test"` with the verification timestamp). Confirming server acceptance (**Enrollment Tested**) is a manual login check you perform yourself:
 
 1. Tap **Test Scan Backup…** on the **Paper Backup (Off-Device)** row to confirm the printed QR still scans and your passphrase works (keeps zero private key bytes in Keychain).
 2. Run an end-to-end drill on a second iOS 26+ device: recover the sheet, authenticate to a target server (direct SSH or `pocket-signer cert mint`), and wipe the temporary key afterward.
@@ -60,11 +60,13 @@ pocket-signer devices list
 pocket-signer devices revoke <device-id>
 ```
 
-2. If you minted a short-lived daily certificate before losing the phone, restart `pocket-signer agent` (`brew services restart pocket-signer`, `launchctl kickstart`, or `systemctl --user restart pocket-signer.service`) to clear any in-RAM certificate.
+2. If you minted a short-lived daily certificate before losing the phone, restart `pocket-signer agent` (`brew services restart pocket-signer`, `launchctl kickstart -k "gui/$(id -u)/org.pocketsigner.agent"`, or `systemctl --user restart pocket-signer.service`) to clear any in-RAM certificate.
 3. Log in with your backup key and remove the lost phone's public key or `cert-authority` line from `~/.ssh/authorized_keys`, `/etc/ssh/trusted_user_ca_keys.pub`, and GitHub/GitLab.
 4. Pair your replacement phone with `pocket-signer pair` and authorize its new public key.
 
 ### Using an iOS paper recovery sheet (`PSREC1`)
+
+Restoring a `PSREC1` sheet requires a replacement iPhone or iPad running iOS 26+ (the host CLI intentionally omits software recovery so long-lived private keys never touch a laptop).
 
 1. Install Pocket Signer on a replacement iPhone or iPad (iOS 26+) and open **Keys → Recover from Paper Backup…** (also under **+**).
 2. Scan the QR code (or tap **Enter Code Manually** and type the `PSREC1` fallback rows) and enter your recovery passphrase.

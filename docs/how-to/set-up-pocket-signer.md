@@ -8,9 +8,10 @@ You do not need a Tailscale account or the Tailscale app. Host and phone connect
 
 - An iPhone or iPad running iOS 17+ (iOS 26+ for post-quantum hybrid `ssh-mldsa87-p384`).
 - A macOS or Linux host.
-- Check the OpenSSH version on any server you plan to log into:
+- Check the OpenSSH version on your local host and any server you plan to log into:
 
 ```bash
+ssh -V
 ssh user@your-server 'ssh -V'
 ```
 
@@ -95,6 +96,8 @@ Restart=on-failure
 WantedBy=default.target
 ```
 
+*(Adjust `ExecStart` to match `command -v pocket-signer` if you installed via `go install` (`%h/go/bin/pocket-signer`) or Linuxbrew.)*
+
 Enable and start it:
 
 ```bash
@@ -123,7 +126,7 @@ pocket-signer status
 pocket-signer keys
 ```
 
-If you create additional keys in the app later, tap **Sync Keys** in the app's **Macs** view to push the new public keys to your host.
+Keys you create, rename, or delete in the app sync automatically to online paired hosts; tap **Sync Keys** in the app's **Macs** view if a host was offline when you made a change.
 
 ## 5. Point SSH at the agent and test your first login
 
@@ -138,16 +141,16 @@ ssh-add -l
 
 ### Option A: Log in to a Linux or macOS server (plain key)
 
-Copy your public key line from `pocket-signer keys` (or tap **Copy authorized_keys Line** in the iOS app's **Keys** tab) and append it to `~/.ssh/authorized_keys` on the target server (ensuring `~/.ssh` is `0700` and `authorized_keys` is `0600`).
+Copy the matching public key line from `pocket-signer keys` (or tap **Copy authorized_keys Line** in the iOS app's **Keys** tab) — use **`ssh-mldsa87-p384`** if both your host and server run OpenSSH 10.7+, or **`ecdsa-sha2-nistp384`** for older OpenSSH — and append it to `~/.ssh/authorized_keys` on the target server (ensuring `~/.ssh` is `0700` and `authorized_keys` is `0600`).
 
-Open a second terminal to test before closing your existing session:
+Open a second terminal (keeping your existing session open) and test with `SSH_AUTH_SOCK` pointing at Pocket Signer:
 
 ```bash
-ssh user@your-server
+SSH_AUTH_SOCK=~/.config/pocket-signer/agent.sock ssh user@your-server
 ```
 
 !!! note "90-second approval window"
-    By default, signing requests expire after **90 seconds** (`sign_timeout_seconds` in `config.json`). With push notifications off (`--mode none`), open Pocket Signer on your phone, pull to refresh if needed, inspect the **Phone-Verified Payload**, and approve with Face ID.
+    By default, signing requests expire after **90 seconds** (`sign_timeout_seconds` in `config.json`). With wake-up push notifications off (the default `--mode none` in `pocket-signer push configure`), open Pocket Signer on your phone, pull to refresh if needed, inspect the **Phone-Verified Payload**, and approve with Face ID.
 
 ### Option B: Connect to GitHub
 
@@ -156,8 +159,10 @@ ssh user@your-server
 3. Test authentication and approve on your phone:
 
 ```bash
-ssh -T git@github.com
+SSH_AUTH_SOCK=~/.config/pocket-signer/agent.sock ssh -T git@github.com
 ```
+
+*(If you already have an older `~/.ssh/id_ed25519` registered on GitHub, OpenSSH may try that file before the agent — see [Wire up SSH alongside other agents](configure-macos.md#wire-up-ssh-alongside-other-agents) to pin GitHub to Pocket Signer.)*
 
 ## Where to go next
 

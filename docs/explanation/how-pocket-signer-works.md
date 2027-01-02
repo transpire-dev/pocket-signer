@@ -40,7 +40,7 @@ Pocket Signer was built for developers who want hardware-backed post-quantum (`s
 | Aspect | Pocket Signer (iPhone) | Hardware security key (e.g. YubiKey) |
 | :--- | :--- | :--- |
 | **Post-quantum `ssh-mldsa87-p384`** | Supported in Apple Secure Enclave (iOS 26+) | Not currently supported on mainstream USB tokens |
-| **What you see before signing** | Phone-verified breakdown of host, user, Git digest, cert principals, and expiry — with red high-risk warnings | Blind capacitive touch (host could substitute a different payload) |
+| **What you see before signing** | Phone-verified breakdown of username, algorithm, Git digest, cert principals, and expiry — with red high-risk warnings | Blind capacitive touch (host could substitute a different payload) |
 | **Daily ergonomics** | Face ID + optional 12-hour daily certificates; works with laptop lid closed | Physical USB/NFC touch + repeated PIV PIN prompts |
 | **Network & battery** | Requires phone power and network reachability (`tailcat`) when approving | Works completely offline with zero battery |
 | **Approval window** | 90-second default timeout per request (`sign_timeout_seconds`) | Immediate local touch |
