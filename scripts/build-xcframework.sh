@@ -217,7 +217,8 @@ build_slice() {
         _ps_approve_with_swift_signature \
         _ps_approve_with_key \
         _ps_reject \
-        _ps_inspect_payload; do
+        _ps_inspect_payload \
+        _ps_argon2id_derive; do
         if ! grep -q " T ${sym}\$" "${exported_syms}"; then
             echo "error: missing exported symbol ${sym} in ${out_lib}" >&2
             exit 1

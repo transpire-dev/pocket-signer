@@ -61,6 +61,19 @@ char* ps_inspect_payload(
     const char* fingerprint,
     char** err_out);
 
+/* Paper Recovery KDF */
+int   ps_argon2id_derive(
+    const uint8_t* passphrase,
+    int passphrase_len,
+    const uint8_t* salt,
+    int salt_len,
+    uint32_t time_cost,
+    uint32_t memory_kib,
+    uint8_t threads,
+    uint8_t* out_key,
+    int out_key_len,
+    char** err_out);
+
 #ifdef __cplusplus
 }
 #endif
