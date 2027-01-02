@@ -1,12 +1,12 @@
-# Compiled-In Payload & Certificate Inspection Extensions
+# Inspection extensions
 
 Pocket Signer parses every raw signing payload on the phone before unlocking a key. Because the host requesting a signature is treated as untrusted, **inspection extensions are always compiled into the phone binary** rather than loaded dynamically or supplied by the host.
 
-Core OpenSSH support lives in [`internal/inspect/ssh.go`](../internal/inspect/ssh.go) (`ssh_userauth`, `ssh_sig`, and `ssh_certificate`) and contains no application-specific rules. Tool-specific payload parsers and certificate validators live in separate `internal/inspect/ext_<name>.go` files and are registered in a single explicit list (`compiledExtensions`) in [`internal/inspect/inspect.go`](../internal/inspect/inspect.go).
+Core OpenSSH support lives in [`internal/inspect/ssh.go`](https://github.com/transpire-dev/pocket-signer/blob/main/internal/inspect/ssh.go) (`ssh_userauth`, `ssh_sig`, and `ssh_certificate`) and contains no application-specific rules. Tool-specific payload parsers and certificate validators live in separate `internal/inspect/ext_<name>.go` files and are registered in a single explicit list (`compiledExtensions`) in [`internal/inspect/inspect.go`](https://github.com/transpire-dev/pocket-signer/blob/main/internal/inspect/inspect.go).
 
 Call `inspect.Extensions()` to inspect the exact metadata (`Name`, `Summary`, `DocPath`, `Kinds`) for every compiled-in extension.
 
-## Extension Contract
+## Extension contract
 
 Each extension implements an `inspect.Extension` value with two optional hooks:
 
@@ -19,7 +19,7 @@ Each extension implements an `inspect.Extension` value with two optional hooks:
   - Validates tool-specific certificate conventions (scope, principal constraints, lifetime bounds, or disallowed critical options).
   - Must base identity on signed certificate fields (such as certificate type and principals), never solely on host-chosen metadata like `KeyID`, and must set `summary.HighRisk = true` plus a clear warning whenever a certificate claims a special role without matching its signed scope.
 
-### Adding a New Extension
+### Adding a new extension
 
 1. Create `internal/inspect/ext_<name>.go` defining `<name>Extension` and its parsers/validators.
 2. Add comprehensive tests in `internal/inspect/ext_<name>_test.go` covering valid payloads, owner/CA fingerprint mismatches, spoofing attempts, trailing bytes, and truncation.
@@ -29,12 +29,14 @@ Each extension implements an `inspect.Extension` value with two optional hooks:
 
 ---
 
-## Compiled-In Extensions
+## Compiled-in extensions
 
 ### `allmyram`
 
-- **Source:** [`internal/inspect/ext_allmyram.go`](../internal/inspect/ext_allmyram.go)
-- **Tests:** [`internal/inspect/ext_allmyram_test.go`](../internal/inspect/ext_allmyram_test.go)
+[`allmyram`](https://github.com/transpire-dev/allmyram) runs sandboxed development jobs across machines you already own over `tailcat`, using an SSH owner key to approve client keys, sink records, and short-lived day-key certificates.
+
+- **Source:** [`internal/inspect/ext_allmyram.go`](https://github.com/transpire-dev/pocket-signer/blob/main/internal/inspect/ext_allmyram.go)
+- **Tests:** [`internal/inspect/ext_allmyram_test.go`](https://github.com/transpire-dev/pocket-signer/blob/main/internal/inspect/ext_allmyram_test.go)
 - **Custom payload kinds:**
   - `allmyram_approval` (`allmyram-client-key-v1\0`) — approves an `allmyram` client key; warns (`HighRisk`) if the embedded owner key fingerprint does not match the signing key.
   - `allmyram_revocation` (`allmyram-revoke-v1\0`) — revokes an `allmyram` client key; always marked `HighRisk`.
@@ -58,4 +60,5 @@ allmyram init --owner-key "$OWNER_FINGERPRINT" --agent-socket "$SSH_AUTH_SOCK"
 allmyram renew-day-key
 ```
 
-> **Note:** Unlike plain OpenSSH `authorized_keys` / `TrustedUserCAKeys` setups, an `allmyram` installation has a single owner key.
+!!! note
+    Unlike plain OpenSSH `authorized_keys` / `TrustedUserCAKeys` setups, an `allmyram` installation has a single owner key.

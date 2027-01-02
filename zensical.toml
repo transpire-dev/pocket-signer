@@ -1,0 +1,84 @@
+[project]
+site_name = "Pocket Signer"
+site_description = "iPhone-backed SSH and short-lived certificate signer for post-quantum hybrid and NIST P-384/P-521 keys."
+site_url = "https://pocket-signer.readthedocs.io/en/latest/"
+repo_url = "https://github.com/transpire-dev/pocket-signer"
+use_directory_urls = false
+extra_css = ["stylesheets/extra.css"]
+extra_javascript = ["javascripts/lightbox.js"]
+exclude_docs = """
+superpowers/
+requirements.txt
+design.md
+"""
+nav = [
+  {"Using Pocket Signer" = [
+    {"Home" = "index.md"},
+    {"How-to guides" = [
+      {"Set up Pocket Signer" = "how-to/set-up-pocket-signer.md"},
+      {"Configure macOS" = "how-to/configure-macos.md"},
+      {"Use short-lived certificates" = "how-to/short-lived-certificates.md"},
+      {"Sign Git commits" = "how-to/sign-git-commits.md"},
+      {"Set up wake-up notifications" = "how-to/wake-up-notifications.md"},
+      {"Back up and recover keys" = "how-to/backup-and-recovery.md"},
+    ]},
+    {"Reference" = [
+      {"Algorithms and compatibility" = "reference/algorithms.md"},
+      {"CLI and configuration" = "reference/cli.md"},
+    ]},
+    {"Explanation" = [
+      {"How Pocket Signer works" = "explanation/how-pocket-signer-works.md"},
+      {"Security model" = "explanation/security-model.md"},
+    ]},
+  ]},
+  {"Developing Pocket Signer" = [
+    {"Overview" = "development/index.md"},
+    {"How-to guides" = [
+      {"Build the iOS app" = "development/how-to/build-the-ios-app.md"},
+      {"Run the headless simulator" = "development/how-to/run-the-simulator.md"},
+      {"Cut a release" = "development/how-to/cut-a-release.md"},
+    ]},
+    {"Reference" = [
+      {"Inspection extensions" = "development/reference/inspection-extensions.md"},
+      {"Writing the docs" = "development/reference/writing-the-docs.md"},
+    ]},
+    {"Explanation" = [
+      {"How Pocket Signer works" = "explanation/how-pocket-signer-works.md"},
+      {"Security model" = "explanation/security-model.md"},
+    ]},
+  ]},
+]
+
+[project.theme]
+logo = "images/pocket-signer-logo.svg"
+favicon = "images/pocket-signer-logo.svg"
+features = [
+  "content.code.copy",
+  "navigation.footer",
+  "navigation.sections",
+  "navigation.tabs",
+  "navigation.top",
+  "toc.follow",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+primary = "blue grey"
+accent = "indigo"
+toggle = { icon = "lucide/sun", name = "Switch to dark mode" }
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+primary = "blue grey"
+accent = "indigo"
+toggle = { icon = "lucide/moon", name = "Switch to light mode" }
+
+[project.markdown_extensions.toc]
+toc_depth = 2
+permalink = true
+
+[project.markdown_extensions.admonition]
+[project.markdown_extensions.pymdownx.highlight]
+[project.markdown_extensions.pymdownx.superfences]

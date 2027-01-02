@@ -1,0 +1,48 @@
+<!-- Copyright 2027 Gavin Carothers. SPDX-License-Identifier: Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="108 112 768 800" role="img" aria-label="Pocket Signer modular-lattice key">
+  <!-- Modular-lattice key geometry + nodes (light palette from AppIcon.icon/icon.json). -->
+  <g fill="none" stroke="#1E2532" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke-width="20">
+      <rect x="416" y="268" width="152" height="152"/>
+      <line x1="416" y1="268" x2="380" y2="152"/>
+      <line x1="416" y1="268" x2="300" y2="232"/>
+      <line x1="568" y1="268" x2="604" y2="152"/>
+      <line x1="568" y1="268" x2="684" y2="232"/>
+      <line x1="568" y1="420" x2="604" y2="536"/>
+      <line x1="568" y1="420" x2="684" y2="456"/>
+      <line x1="416" y1="420" x2="380" y2="536"/>
+      <line x1="416" y1="420" x2="300" y2="456"/>
+      <polyline points="380,152 492,198 604,152"/>
+      <polyline points="416,268 492,198 568,268"/>
+      <polyline points="684,232 638,344 684,456"/>
+      <polyline points="568,268 638,344 568,420"/>
+      <polyline points="604,536 492,490 380,536"/>
+      <polyline points="568,420 492,490 416,420"/>
+      <polyline points="300,456 346,344 300,232"/>
+      <polyline points="416,420 346,344 416,268"/>
+      <line x1="492" y1="490" x2="492" y2="876"/>
+      <polyline points="434,536 492,608 550,536"/>
+      <line x1="434" y1="608" x2="550" y2="608"/>
+      <polyline points="434,608 492,760 550,608"/>
+      <line x1="434" y1="760" x2="550" y2="760"/>
+      <polyline points="434,824 492,760 550,824"/>
+    </g>
+    <g stroke-width="28">
+      <polygon points="434,536 380,536 300,456 300,232 380,152 604,152 684,232 684,456 604,536 550,536 550,824 492,876 434,824"/>
+      <polyline points="550,668 656,668 656,718 550,718"/>
+      <polyline points="550,758 656,758 656,808 550,808"/>
+    </g>
+  </g>
+  <g fill="#D97706">
+    <circle cx="416" cy="268" r="24"/>
+    <circle cx="568" cy="268" r="24"/>
+    <circle cx="568" cy="420" r="24"/>
+    <circle cx="416" cy="420" r="24"/>
+    <circle cx="492" cy="608" r="24"/>
+    <circle cx="492" cy="760" r="24"/>
+    <polygon points="492,168 522,198 492,228 462,198"/>
+    <polygon points="638,314 668,344 638,374 608,344"/>
+    <polygon points="492,460 522,490 492,520 462,490"/>
+    <polygon points="346,314 376,344 346,374 316,344"/>
+  </g>
+</svg>

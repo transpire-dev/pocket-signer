@@ -35,7 +35,7 @@ var allmyramExtension = Extension{
 	Info: ExtensionInfo{
 		Name:    "allmyram",
 		Summary: "Inspects allmyram client-key approvals, revocations, sink records, and day-key SSH certificates.",
-		DocPath: "docs/extensions.md#allmyram",
+		DocPath: "docs/development/reference/inspection-extensions.md#allmyram",
 		Kinds: []string{
 			KindAllmyramApproval,
 			KindAllmyramRevocation,
