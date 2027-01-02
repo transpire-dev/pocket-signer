@@ -60,7 +60,7 @@ pocket-signer cert mint [flags]
 | `--key-id ID` | `pocket-signer` | Certificate Key ID string. |
 | `--valid-for DURATION` | `12h` | Certificate lifetime. |
 | `--out PATH` | *(none — RAM only)* | Optional output private key path (`0600`); writes signed cert to `PATH-cert.pub` (`0644`). |
-| `--load-agent` | `false` | Load the ephemeral key and certificate into running `pocket-signer agent` RAM until expiry. |
+| `--load-agent` | `false` | Ask the running agent to reuse a valid matching ephemeral certificate or provision a new one over `tailcat`, and serve it from RAM until expiry. |
 | `--socket PATH` | *(from `config.json`)* | Override SSH agent Unix socket path. |
 | `--control-socket PATH` | *(from `config.json`)* | Override control Unix socket path. |
 

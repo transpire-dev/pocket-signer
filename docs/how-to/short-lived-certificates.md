@@ -69,7 +69,7 @@ pocket-signer cert mint \
   --load-agent
 ```
 
-With `--load-agent` alone, `pocket-signer agent` generates a throwaway subject keypair, gets it signed by your phone, and serves the certificate purely in RAM until it expires.
+With `--load-agent` alone, `pocket-signer agent` generates a throwaway subject keypair, gets it signed by your phone, and serves the certificate purely in RAM until it expires. The agent handles the whole request through its existing `tailcat` signing connection: if a valid certificate matching `--ca`, `--type`, `--key-id`, and `--principals` is already loaded, it reuses that certificate without waking your phone; otherwise it requests a new signature and loads it.
 
 ### Also write the ephemeral key and certificate to disk (optional)
 

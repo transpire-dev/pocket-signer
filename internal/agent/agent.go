@@ -6,6 +6,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -147,8 +148,28 @@ func (a *sshAgent) Unlock([]byte) error {
 	return errAgentReadOnly
 }
 
-func (a *sshAgent) Extension(string, []byte) ([]byte, error) {
-	return nil, sshagent.ErrExtensionUnsupported
+func (a *sshAgent) Extension(name string, data []byte) ([]byte, error) {
+	switch name {
+	case "provision-cert", "provision_cert", "provision-certificate", "provision_certificate",
+		"pocket-signer-provision-cert", "pocket-signer@provision-cert":
+		var p provisionCertParams
+		if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 {
+			if err := json.Unmarshal(trimmed, &p); err != nil {
+				return nil, fmt.Errorf("agent: decode %s extension: %w", name, err)
+			}
+		}
+		opts, err := p.options()
+		if err != nil {
+			return nil, err
+		}
+		res, err := a.daemon.ProvisionCert(a.daemon.runCtx(), opts)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(res)
+	default:
+		return nil, sshagent.ErrExtensionUnsupported
+	}
 }
 
 func (a *sshAgent) Signers() ([]ssh.Signer, error) {

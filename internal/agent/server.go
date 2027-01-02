@@ -161,6 +161,9 @@ type Daemon struct {
 	ephemeral *ephemeralStore
 	sshAgent  *sshAgent
 
+	provisionMu sync.Mutex
+	provisions  map[string]*provisionCall
+
 	mu              sync.Mutex
 	started         bool
 	closed          bool
@@ -248,6 +251,7 @@ func NewDaemon(cfg DaemonConfig) (*Daemon, error) {
 		controlSocketPath:   scfg.ControlSocketPath,
 		broker:              newBroker(clock),
 		ephemeral:           newEphemeralStore(clock),
+		provisions:          make(map[string]*provisionCall),
 		activeConns:         make(map[net.Conn]struct{}),
 		signingConns:        make(map[key.NodePublic]map[net.Conn]context.CancelFunc),
 		pairSessions:        make(map[string]*pairSession),

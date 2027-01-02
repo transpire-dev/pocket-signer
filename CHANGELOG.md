@@ -5,6 +5,7 @@ All notable changes to Pocket Signer are documented in this file.
 ## [Unreleased]
 
 ### Added
+- Automatic agent-side ephemeral certificate provisioning and reuse: `cert mint --load-agent` asks the running agent through its control socket, which returns a valid matching in-RAM certificate without waking the paired phone or requests a fresh certificate signature over the existing `tailcat` connection when none is available.
 - iOS/iPadOS offline paper recovery (`PSREC1`) for `ssh-mldsa87-p384`: 40-byte BIP-350 Bech32m derived-seed format backed by stateless `ps_argon2id_derive` (`64 MiB`, `t=3`, `p=4`) and CryptoKit HKDF-SHA512, archival `595 × 792 pt` vector PDF / AirPrint sheet with Version 5-Q QR and `SF Mono` fallback, mandatory scan-back verification, public-only `PaperBackupStore`, authoritative fail-closed `key-provenance.json` with persistent red "Here Be Dragons" banners across iPhone and iPad UI, serialized per-host fingerprint sync, mode-isolated `QRScannerView`, and real Swift↔Go cross-language bridge verification (`scripts/test-paper-recovery-bridge.sh`, `docs/how-to/backup-and-recovery.md`, `docs/reference/paper-recovery-format.md`).
 - Two-tab Diátaxis documentation site built with Zensical and published on Read the Docs (`.readthedocs.yaml`, `zensical.toml`, `docs/`, `scripts/check-docs.py`, and CI docs checks).
 - Automated Homebrew tap formula rendering and publishing to `transpire-dev/homebrew-tap` on stable releases (`deploy/release/render-homebrew-formula.sh`, `deploy/release/update-homebrew-tap.sh`).

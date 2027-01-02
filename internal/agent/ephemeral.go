@@ -181,6 +181,65 @@ func (s *ephemeralStore) Sign(pubBlob, data []byte) (*ssh.Signature, bool, error
 	return sig, true, nil
 }
 
+// FindValid returns a copy of the first non-expired cached certificate for which
+// match returns true, preferring the one with the latest ValidBefore. Expired
+// entries are evicted (and their key material wiped) first.
+func (s *ephemeralStore) FindValid(match func(*crypto.ParsedCert) bool) *ProvisionedCert {
+	if match == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.clock()
+	s.evictExpiredLocked(now)
+
+	type candidate struct {
+		entry  *ephemeralEntry
+		parsed *crypto.ParsedCert
+	}
+	var matches []candidate
+	for _, e := range s.entries {
+		if !now.Before(e.validBefore) {
+			continue
+		}
+		parsed, err := crypto.ParseCert(e.certBlob)
+		if err != nil || now.Before(parsed.ValidAfter) || !now.Before(parsed.ValidBefore) {
+			continue
+		}
+		if match(parsed) {
+			matches = append(matches, candidate{entry: e, parsed: parsed})
+		}
+	}
+	if len(matches) == 0 {
+		return nil
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		if !matches[i].entry.validBefore.Equal(matches[j].entry.validBefore) {
+			return matches[j].entry.validBefore.Before(matches[i].entry.validBefore)
+		}
+		return matches[i].entry.fingerprint < matches[j].entry.fingerprint
+	})
+	best := matches[0]
+	certAuthKey, err := crypto.FormatAuthorizedKey(best.entry.certBlob, "")
+	if err != nil {
+		return nil
+	}
+	return &ProvisionedCert{
+		SubjectAlgo:       best.parsed.KeyAlgo,
+		CAFingerprint:     best.parsed.CAFingerprint,
+		KeyID:             best.parsed.KeyID,
+		Principals:        append([]string(nil), best.parsed.ValidPrincipals...),
+		PublicBlob:        bytes.Clone(best.parsed.SubjectPubBlob),
+		CertBlob:          bytes.Clone(best.entry.certBlob),
+		CertAuthorizedKey: certAuthKey,
+		ValidAfter:        best.parsed.ValidAfter,
+		ValidBefore:       best.parsed.ValidBefore,
+		PrivateEnvelope:   bytes.Clone(best.entry.privateEnvelope),
+		Reused:            true,
+	}
+}
+
 func (s *ephemeralStore) Count() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
