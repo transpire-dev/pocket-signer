@@ -48,6 +48,7 @@ Read the full documentation at **[pocket-signer.readthedocs.io](https://pocket-s
 - [How to set up Pocket Signer](https://pocket-signer.readthedocs.io/en/latest/how-to/set-up-pocket-signer.html) & [How to configure macOS](https://pocket-signer.readthedocs.io/en/latest/how-to/configure-macos.html)
 - [How to use short-lived certificates](https://pocket-signer.readthedocs.io/en/latest/how-to/short-lived-certificates.html) & [How to sign Git commits](https://pocket-signer.readthedocs.io/en/latest/how-to/sign-git-commits.html)
 - [How to set up wake-up notifications](https://pocket-signer.readthedocs.io/en/latest/how-to/wake-up-notifications.html) & [How to back up and recover keys](https://pocket-signer.readthedocs.io/en/latest/how-to/backup-and-recovery.html)
+- [How to recover server access offline with a recovery CA](https://pocket-signer.readthedocs.io/en/latest/how-to/offline-recovery-ca.html)
 - [Algorithms and compatibility](https://pocket-signer.readthedocs.io/en/latest/reference/algorithms.html) & [CLI and configuration](https://pocket-signer.readthedocs.io/en/latest/reference/cli.html)
 - [How Pocket Signer works](https://pocket-signer.readthedocs.io/en/latest/explanation/how-pocket-signer-works.html) & [Security model](https://pocket-signer.readthedocs.io/en/latest/explanation/security-model.html)
 - [Developing Pocket Signer](https://pocket-signer.readthedocs.io/en/latest/development/index.html) (iOS build, simulator, inspection extensions, releases)

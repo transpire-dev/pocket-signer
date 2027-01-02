@@ -82,6 +82,10 @@ Commands:
   pair [--name LABEL] [--timeout 2m]
                        Show pairing QR code and wait for an iPhone to pair
   cert mint [flags]    Mint an ephemeral SSH user certificate
+  cert recovery-ca [flags]
+                       Generate an encrypted offline software recovery CA
+  cert recovery-mint [flags]
+                       Sign and load a short-lived SSH identity from a recovery CA
   devices list         List paired devices
   devices revoke <id>  Revoke a paired device
   devices set-push <id> --mode none|ntfy|apns|webhook [flags]

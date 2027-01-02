@@ -26,7 +26,11 @@ Use this if you want a non-electronic `ssh-mldsa87-p384` backup stored in a phys
 ### Option C: Create a hardware token or standard OpenSSH backup key
 
 - **Hardware security key:** generate a resident key on a YubiKey 5C PIV P-384 or FIDO2 `ed25519-sk` token using its vendor tooling.
-- **CLI-first offline key:** generate a passphrase-protected key on a trusted machine with `ssh-keygen` and load it with `ssh-add` during recovery. The `pocket-signer` CLI intentionally omits software recovery commands.
+- **CLI-first offline key:** generate a passphrase-protected key on a trusted machine with `ssh-keygen` and load it with `ssh-add` during recovery.
+
+### Option D: Create an offline recovery CA (software CA)
+
+If you want an emergency CA that works without a phone, browser, or hardware token, create an independent passphrase-encrypted software CA with `pocket-signer cert recovery-ca`, keep its private key offline (for example on paper in a safe), and enroll its public `cert-authority` line on your servers. Recovery mints a fresh short-lived login certificate from that CA without exporting the phone's key or bypassing phone approval. Follow [How to recover server access offline with a recovery CA](offline-recovery-ca.md) for creation, enrollment, recovery, and rotation.
 
 ## 2. Enroll the backup public key
 
@@ -64,9 +68,13 @@ pocket-signer devices revoke <device-id>
 3. Log in with your backup key and remove the lost phone's public key or `cert-authority` line from `~/.ssh/authorized_keys`, `/etc/ssh/trusted_user_ca_keys.pub`, and GitHub/GitLab.
 4. Pair your replacement phone with `pocket-signer pair` and authorize its new public key.
 
+### Using an offline recovery CA
+
+If you prepared an offline recovery CA (Option D), restore its encrypted private key on a trusted Linux/macOS machine and mint a temporary certified login key with `pocket-signer cert recovery-mint`, as described in [How to recover server access offline with a recovery CA](offline-recovery-ca.md). This path does not require the phone or a Pocket Signer daemon.
+
 ### Using an iOS paper recovery sheet (`PSREC1`)
 
-Restoring a `PSREC1` sheet requires a replacement iPhone or iPad running iOS 26+ (the host CLI intentionally omits software recovery so long-lived private keys never touch a laptop).
+Restoring a `PSREC1` sheet requires a replacement iPhone or iPad running iOS 26+ so long-lived private keys never touch a laptop. For an emergency software CA that runs on a trusted laptop without a phone, use the [offline recovery CA](offline-recovery-ca.md) instead.
 
 1. Install Pocket Signer on a replacement iPhone or iPad (iOS 26+) and open **Keys → Recover from Paper Backup…** (also under **+**).
 2. Scan the QR code (or tap **Enter Code Manually** and type the `PSREC1` fallback rows) and enter your recovery passphrase.
@@ -100,5 +108,7 @@ Wiping a phone does not revoke server trust. If a printed sheet or exported PDF 
 2. Wait out active short-lived certificates (default `12h`) or deploy OpenSSH `RevokedKeys` (`KRL`) to reject them immediately.
 3. Tap **Wipe Recovery Key** on any device holding the key and confirm every paired Mac syncs.
 4. Create, print, verify, and enroll a new paper recovery sheet with a fresh `paper_seed` and fresh passphrase.
+
+The same server-side revocation applies to an offline recovery CA: remove its `cert-authority` line from `~/.ssh/authorized_keys` and any `TrustedUserCAKeys` file, then enroll a new independent recovery CA and retire the old backup.
 
 For byte layouts, derivation equations, and the canonical test vector, see [Paper recovery format (`PSREC1`)](../reference/paper-recovery-format.md).

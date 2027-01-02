@@ -10,7 +10,6 @@ import (
 	"crypto/rand"
 	"crypto/sha512"
 	"encoding/binary"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
@@ -238,78 +237,7 @@ func verifyMLDSA87P384(pubBlob, data []byte, sig *ssh.Signature) error {
 }
 
 func marshalMLDSA87P384PrivateKeyPEM(envelope []byte, comment string) ([]byte, error) {
-	if len(envelope) != mldsa87P384EnvelopeSize {
-		return nil, fmt.Errorf("invalid %s private envelope length %d, want %d", AlgoMLDSA87P384, len(envelope), mldsa87P384EnvelopeSize)
-	}
-	envCopy := make([]byte, mldsa87P384EnvelopeSize)
-	copy(envCopy, envelope)
-	defer clear(envCopy)
-
-	pubBlob, rawPub, err := deriveMLDSA87P384PublicKey(envCopy)
-	if err != nil {
-		return nil, err
-	}
-
-	skBlob := make([]byte, 0, mldsa87SeedSize+4+p384ScalarSize+1)
-	skBlob = append(skBlob, envCopy[:mldsa87SeedSize]...)
-	skBlob = appendSSHMPInt(skBlob, envCopy[mldsa87SeedSize:])
-	defer clear(skBlob)
-
-	var checkBytes [4]byte
-	if _, err := rand.Read(checkBytes[:]); err != nil {
-		return nil, fmt.Errorf("generate checkint: %w", err)
-	}
-	checkInt := binary.BigEndian.Uint32(checkBytes[:])
-
-	rawPrivInner := ssh.Marshal(struct {
-		Check1  uint32
-		Check2  uint32
-		KeyType string
-		Pub     []byte
-		Priv    []byte
-		Comment string
-	}{
-		Check1:  checkInt,
-		Check2:  checkInt,
-		KeyType: AlgoMLDSA87P384,
-		Pub:     rawPub,
-		Priv:    skBlob,
-		Comment: comment,
-	})
-	// OpenSSH unencrypted private key section pads with 1, 2, ... to an 8-byte boundary.
-	const blockSize = 8
-	paddedLen := ((len(rawPrivInner) + blockSize - 1) / blockSize) * blockSize
-	privInner := make([]byte, len(rawPrivInner), paddedLen)
-	copy(privInner, rawPrivInner)
-	clear(rawPrivInner)
-	defer clear(privInner)
-	for i := byte(1); len(privInner)%blockSize != 0; i++ {
-		privInner = append(privInner, i)
-	}
-
-	outer := make([]byte, 0, len("openssh-key-v1\x00")+len(pubBlob)+len(privInner)+64)
-	outer = append(outer, "openssh-key-v1\x00"...)
-	outer = append(outer, ssh.Marshal(struct {
-		CipherName string
-		KdfName    string
-		KdfOpts    string
-		NumKeys    uint32
-		PubKey     []byte
-		PrivBlock  []byte
-	}{
-		CipherName: "none",
-		KdfName:    "none",
-		KdfOpts:    "",
-		NumKeys:    1,
-		PubKey:     pubBlob,
-		PrivBlock:  privInner,
-	})...)
-	defer clear(outer)
-
-	return pem.EncodeToMemory(&pem.Block{
-		Type:  "OPENSSH PRIVATE KEY",
-		Bytes: outer,
-	}), nil
+	return marshalHybridPrivateKeyPEM(AlgoMLDSA87P384, envelope, comment, nil)
 }
 
 // appendSSHMPInt encodes a non-negative big-endian magnitude as an RFC 4251 SSH mpint.

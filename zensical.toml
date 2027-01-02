@@ -21,6 +21,7 @@ nav = [
       {"Sign Git commits" = "how-to/sign-git-commits.md"},
       {"Set up wake-up notifications" = "how-to/wake-up-notifications.md"},
       {"Back up and recover keys" = "how-to/backup-and-recovery.md"},
+      {"Recover access offline with a recovery CA" = "how-to/offline-recovery-ca.md"},
     ]},
     {"Reference" = [
       {"Algorithms and compatibility" = "reference/algorithms.md"},
