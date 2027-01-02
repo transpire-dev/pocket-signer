@@ -158,7 +158,7 @@ public enum PocketSignerDocs {
 
     /// Match a Read the Docs URL (ignoring any `#fragment`) to a bundled in-app guide.
     public static func inAppGuide(matching url: URL) -> Guide? {
-        guard var components = URLComponents(url: url.standardized, resolvingAgainstBaseURL: true) else {
+        guard var components = URLComponents(url: url.absoluteURL.standardized, resolvingAgainstBaseURL: true) else {
             return nil
         }
         components.fragment = nil

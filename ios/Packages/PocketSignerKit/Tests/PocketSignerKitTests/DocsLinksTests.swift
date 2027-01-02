@@ -148,6 +148,12 @@ final class DocsLinksTests: XCTestCase {
         let withDotSegments = URL(string: "https://pocket-signer.readthedocs.io/en/latest/how-to/../explanation/security-model.html")!
         XCTAssertEqual(PocketSignerDocs.inAppGuide(matching: withDotSegments), securityGuide)
 
+        let relativeWithParent = URL(
+            string: "../explanation/security-model.html#derp",
+            relativeTo: URL(string: "https://pocket-signer.readthedocs.io/en/latest/how-to/backup-and-recovery.html")!
+        )!
+        XCTAssertEqual(PocketSignerDocs.inAppGuide(matching: relativeWithParent), securityGuide)
+
         let wrongHost = URL(string: "https://example.com/en/latest/explanation/security-model.html")!
         XCTAssertNil(PocketSignerDocs.inAppGuide(matching: wrongHost))
 

@@ -69,12 +69,12 @@ final class MarkdownDocParserTests: XCTestCase {
 
     func testRewritesRelativeLinksWithFragmentsAndPreservesExternalURLs() {
         let baseURL = URL(string: "https://pocket-signer.readthedocs.io/en/latest/explanation/how-pocket-signer-works.html")!
-        let input = "See [Security](security-model.md#tailcat-and-derp-relay-metadata-transparency), [Certs](../how-to/short-lived-certificates.md), and [`tailcat`](https://github.com/tailscale/tailcat)."
+        let input = "See [Security](security-model.md#tailcat-and-derp-relay-metadata-transparency), [Certs](../how-to/short-lived-certificates.md), [Home](../index.md), [Nested](../../latest/reference/cli.md?v=1#agent), and [`tailcat`](https://github.com/tailscale/tailcat)."
         let rewritten = MarkdownDocParser.rewriteRelativeLinks(in: input, baseURL: baseURL)
 
         XCTAssertEqual(
             rewritten,
-            "See [Security](https://pocket-signer.readthedocs.io/en/latest/explanation/security-model.html#tailcat-and-derp-relay-metadata-transparency), [Certs](https://pocket-signer.readthedocs.io/en/latest/how-to/short-lived-certificates.html), and [`tailcat`](https://github.com/tailscale/tailcat)."
+            "See [Security](https://pocket-signer.readthedocs.io/en/latest/explanation/security-model.html#tailcat-and-derp-relay-metadata-transparency), [Certs](https://pocket-signer.readthedocs.io/en/latest/how-to/short-lived-certificates.html), [Home](https://pocket-signer.readthedocs.io/en/latest/index.html), [Nested](https://pocket-signer.readthedocs.io/en/latest/reference/cli.html?v=1#agent), and [`tailcat`](https://github.com/tailscale/tailcat)."
         )
     }
 

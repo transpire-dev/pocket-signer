@@ -291,19 +291,59 @@ public enum MarkdownDocParser {
             return cleanBase.absoluteString
         }
 
+        let queryParts = rawPath.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        let pathPart = String(queryParts[0])
+        let queryPart = queryParts.count > 1 ? String(queryParts[1]) : nil
+
         let htmlPath: String
-        if rawPath.hasSuffix(".md") {
-            htmlPath = String(rawPath.dropLast(3)) + ".html"
+        if pathPart.hasSuffix(".md") {
+            htmlPath = String(pathPart.dropLast(3)) + ".html"
         } else {
-            htmlPath = rawPath
+            htmlPath = pathPart
         }
 
-        guard let resolved = URL(string: htmlPath, relativeTo: cleanBase)?.standardized else {
+        // Resolve relative path segments explicitly rather than calling
+        // URL(string:relativeTo:)?.standardized: on macOS 15 / iOS 17-18,
+        // URL.standardized normalizes leading `../` against the relative path
+        // before applying baseURL, dropping parent traversal.
+        guard var components = URLComponents(url: cleanBase, resolvingAgainstBaseURL: true) else {
             return rawTarget
         }
 
-        if let fragment, !fragment.isEmpty {
-            return resolved.absoluteString + "#" + fragment
+        var segments: [String]
+        if htmlPath.hasPrefix("/") {
+            segments = []
+        } else {
+            let basePath = components.path
+            let baseDir: Substring
+            if let lastSlash = basePath.lastIndex(of: "/") {
+                baseDir = basePath[..<lastSlash]
+            } else {
+                baseDir = ""
+            }
+            segments = baseDir.split(separator: "/").map(String.init)
+        }
+
+        for part in htmlPath.split(separator: "/") {
+            if part.isEmpty || part == "." {
+                continue
+            }
+            if part == ".." {
+                if !segments.isEmpty {
+                    segments.removeLast()
+                }
+                continue
+            }
+            segments.append(String(part))
+        }
+
+        let trailingSlash = htmlPath.hasSuffix("/") && !segments.isEmpty ? "/" : ""
+        components.path = "/" + segments.joined(separator: "/") + trailingSlash
+        components.query = queryPart
+        components.fragment = (fragment?.isEmpty == false) ? fragment : nil
+
+        guard let resolved = components.url else {
+            return rawTarget
         }
         return resolved.absoluteString
     }
