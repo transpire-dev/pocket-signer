@@ -378,14 +378,20 @@ struct SwiftKeyMaterial: Codable, Sendable {
     let version: Int
     let algorithm: KeyAlgorithm
     let backend: KeyStorageBackend
+    let provenance: KeyProvenance?
     let ecdsaSETag: Data?
     var ecdsaRawPrivateKey: Data?
     let mldsa87SEDataRepresentation: Data?
     var mldsa87SoftwareSeed: Data?
 
+    var effectiveProvenance: KeyProvenance {
+        provenance ?? .generated
+    }
+
     init(
         algorithm: KeyAlgorithm,
         backend: KeyStorageBackend,
+        provenance: KeyProvenance? = .generated,
         ecdsaSETag: Data? = nil,
         ecdsaRawPrivateKey: Data? = nil,
         mldsa87SEDataRepresentation: Data? = nil,
@@ -394,6 +400,7 @@ struct SwiftKeyMaterial: Codable, Sendable {
         self.version = 1
         self.algorithm = algorithm
         self.backend = backend
+        self.provenance = provenance
         self.ecdsaSETag = ecdsaSETag
         self.ecdsaRawPrivateKey = ecdsaRawPrivateKey
         self.mldsa87SEDataRepresentation = mldsa87SEDataRepresentation
@@ -454,13 +461,61 @@ public struct SwiftNativeSigner: Sendable {
         }
     }
 
+    public func encodeRecoveredPaperMaterial(
+        mldsa87Seed: Data,
+        p384Scalar: Data
+    ) throws -> Data {
+        guard #available(iOS 26.0, macOS 26.0, *) else {
+            throw KeyVaultError.unsupportedOnOSVersion(
+                "ssh-mldsa87-p384 paper recovery requires iOS 26+ (CryptoKit MLDSA87)."
+            )
+        }
+        guard mldsa87Seed.count == 32 else {
+            throw KeyVaultError.invalidKeyMaterial(
+                "ML-DSA-87 seed must be 32 bytes (got \(mldsa87Seed.count))."
+            )
+        }
+        guard p384Scalar.count == 48 else {
+            throw KeyVaultError.invalidKeyMaterial(
+                "P-384 scalar must be 48 bytes (got \(p384Scalar.count))."
+            )
+        }
+        do {
+            _ = try MLDSA87.PrivateKey(seedRepresentation: mldsa87Seed, publicKey: nil)
+            _ = try P384.Signing.PrivateKey(rawRepresentation: p384Scalar)
+        } catch {
+            throw KeyVaultError.invalidKeyMaterial(
+                "Recovered key material failed validation: \(error.localizedDescription)"
+            )
+        }
+
+        // Copy into uniquely owned buffers so `material.zeroize()` wipes our copies in-place.
+        var material = SwiftKeyMaterial(
+            algorithm: .mldsa87P384,
+            backend: .keychainDeviceOnly,
+            provenance: .paperRecovery,
+            ecdsaRawPrivateKey: p384Scalar.withUnsafeBytes { Data($0) },
+            mldsa87SoftwareSeed: mldsa87Seed.withUnsafeBytes { Data($0) }
+        )
+        defer { material.zeroize() }
+        return try JSONEncoder().encode(material)
+    }
+
     public func sign(
         prep: SwiftSignPrep,
         storedMaterial: Data,
+        expectedProvenance: KeyProvenance = .generated,
         authContext: AuthContextHandle?
     ) throws -> SwiftSignatureSubmission {
         var material = try JSONDecoder().decode(SwiftKeyMaterial.self, from: storedMaterial)
         defer { material.zeroize() }
+
+        let actualProvenance = material.effectiveProvenance
+        guard actualProvenance == expectedProvenance else {
+            throw KeyVaultError.invalidKeyMaterial(
+                "Stored key provenance \(actualProvenance.rawValue) does not match expected \(expectedProvenance.rawValue)"
+            )
+        }
 
         guard material.algorithm.rawValue == prep.algorithm else {
             throw KeyVaultError.invalidKeyMaterial(

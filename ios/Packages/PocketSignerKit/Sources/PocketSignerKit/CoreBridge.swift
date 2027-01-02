@@ -42,4 +42,12 @@ public protocol PocketSignerCoreProtocol: Sendable {
     func approveWithKey(hostID: String, reqID: String, keyID: String, privateEnvelope: Data) async throws
     func reject(hostID: String, reqID: String, reason: String) async throws
     func inspectPayload(toSign: Data, algorithm: String, fingerprint: String) async throws -> PayloadSummary
+
+    func deriveArgon2idKey(
+        passphrase: Data,
+        salt: Data,
+        time: UInt32,
+        memoryKiB: UInt32,
+        threads: UInt8
+    ) async throws -> Data
 }
