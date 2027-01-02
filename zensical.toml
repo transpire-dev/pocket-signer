@@ -25,6 +25,7 @@ nav = [
     {"Reference" = [
       {"Algorithms and compatibility" = "reference/algorithms.md"},
       {"CLI and configuration" = "reference/cli.md"},
+      {"Paper recovery format (PSREC1)" = "reference/paper-recovery-format.md"},
     ]},
     {"Explanation" = [
       {"How Pocket Signer works" = "explanation/how-pocket-signer-works.md"},
@@ -40,6 +41,7 @@ nav = [
     ]},
     {"Reference" = [
       {"Inspection extensions" = "development/reference/inspection-extensions.md"},
+      {"Paper recovery format (PSREC1)" = "reference/paper-recovery-format.md"},
       {"Writing the docs" = "development/reference/writing-the-docs.md"},
     ]},
     {"Explanation" = [

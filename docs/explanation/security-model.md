@@ -115,6 +115,16 @@ Using [short-lived daily certificates](../how-to/short-lived-certificates.md) wi
 - Native iOS 26+ `ssh-mldsa87-p384` signing uses Apple CryptoKit / Secure Enclave (including when falling back to CryptoKit software keys in device-only biometric Keychain on non-SE hardware).
 - Adopting a formally verified constant-time ML-DSA implementation such as [`pq-code-package/mldsa-native`](https://github.com/pq-code-package/mldsa-native) for Go/C fallback paths (`ssh-mldsa44-ed25519`) is a tracked hardening milestone.
 
+## Offline paper recovery (`PSREC1`)
+
+Pocket Signer never exports Secure Enclave private keys and keeps software recovery key commands out of the host CLI so long-lived private keys never touch a development laptop, even during disaster recovery.
+
+- **Separate passphrase-bound backup key:** creating a paper recovery sheet inside the iOS 26+ app generates an independent 32-byte `paper_seed` and derives a dedicated `ssh-mldsa87-p384` keypair from `(paper_seed, passphrase)` via Argon2id (`64 MiB`, `t=3`, `p=4`) and HKDF-SHA512. Printers, AirPrint spoolers, stray photos, and exported PDFs sit outside the iOS sandbox, so requiring a passphrase forces Argon2id plus ML-DSA-87/P-384 key derivation on every offline guess.
+- **No private key at rest on the originating device:** after scan-back verification confirms the printed QR matches the expected 256-bit fingerprint, only the public-key reference stays on the phone (excluded from iCloud backups and `ssh-agent` sync).
+- **Temporary recovery in `Keychain (Device-Only)`:** Apple's Secure Enclave cannot import external seeds or scalars, so scanning a paper sheet on a replacement device loads the key temporarily into device-only biometric Keychain (`Paper Recovery (Temp)` badge). Authoritative fail-closed provenance in `key-provenance.json` plus a per-sign check in `SwiftNativeSigner` ensure persistent red **"Here Be Dragons"** banners remain visible until the temporary key is wiped and removal syncs to paired Macs.
+
+For creation and emergency recovery steps, see [How to back up and recover keys](../how-to/backup-and-recovery.md); for exact byte layouts and the golden vector, see [Paper recovery format (`PSREC1`)](../reference/paper-recovery-format.md).
+
 ## Backup and vulnerability reporting
 
 - To prepare for a lost or broken phone, follow [How to back up and recover keys](../how-to/backup-and-recovery.md).
