@@ -1,8 +1,8 @@
-# Cutting a Release
+# How to cut a release
 
-Host CLI releases are built, signed, notarized with Apple, attested with GitHub build provenance, and published entirely on Linux (`ubuntu-latest`) runners by [`.github/workflows/release.yml`](../.github/workflows/release.yml) using a SHA-256-pinned `rcodesign` (`apple-codesign` 0.29.0) binary.
+Host CLI releases are built, signed, notarized with Apple, attested with GitHub build provenance, and published entirely on Linux (`ubuntu-latest`) runners by [`.github/workflows/release.yml`](https://github.com/transpire-dev/pocket-signer/blob/main/.github/workflows/release.yml) using a SHA-256-pinned `rcodesign` (`apple-codesign` 0.29.0) binary.
 
-## One-Time GitHub Environment Setup
+## One-time GitHub Environment setup
 
 Create two GitHub Environments under **Settings → Environments** in `transpire-dev/pocket-signer` (restrict both environments' **Deployment branches and tags** to `main`):
 
@@ -21,7 +21,7 @@ Create two GitHub Environments under **Settings → Environments** in `transpire
      - `HOMEBREW_TAP_TOKEN` — GitHub fine-grained Personal Access Token scoped **only** to `transpire-dev/homebrew-tap` with `Contents: Read and write` permission.
    - On stable releases (`vX.Y.Z`), `publish` verifies `HOMEBREW_TAP_TOKEN` is non-empty **before** pushing the git tag or creating the GitHub Release, then runs `deploy/release/update-homebrew-tap.sh` after the release is published. Prereleases (`vX.Y.Z-beta.N`) leave the Homebrew tap untouched.
 
-## Dispatching a Release
+## Dispatch a release
 
 Ensure `main` is green on CI, then dispatch `release.yml` with the exact unused version tag (`vX.Y.Z` or `vX.Y.Z-beta.N`) and `origin/main` SHA:
 
@@ -29,7 +29,7 @@ Ensure `main` is green on CI, then dispatch `release.yml` with the exact unused 
 git fetch origin main
 gh workflow run release.yml \
   --ref main \
-  -f version=v0.1.2 \
+  -f version=vX.Y.Z \
   -f commit="$(git rev-parse origin/main)"
 ```
 
@@ -43,7 +43,7 @@ Approve the `release` environment (runs `sign` + `notarize`), optionally downloa
 
 For stable releases (`vX.Y.Z`), `publish` also updates `Formula/pocket-signer.rb` in `transpire-dev/homebrew-tap`.
 
-## Manually Syncing the Homebrew Tap
+## Manually sync the Homebrew tap
 
 If you ever need to seed or re-sync `transpire-dev/homebrew-tap` locally for an already-published stable release:
 
@@ -52,17 +52,17 @@ If you ever need to seed or re-sync `transpire-dev/homebrew-tap` locally for an 
   set -euo pipefail
   TMP=$(mktemp -d)
   trap 'rm -rf "$TMP"' EXIT
-  gh release download v0.1.2 -R transpire-dev/pocket-signer -p SHA256SUMS -O "$TMP/SHA256SUMS"
+  gh release download vX.Y.Z -R transpire-dev/pocket-signer -p SHA256SUMS -O "$TMP/SHA256SUMS"
   ./deploy/release/update-homebrew-tap.sh \
-    --version v0.1.2 \
+    --version vX.Y.Z \
     --checksums "$TMP/SHA256SUMS" \
     --tap-url git@github.com:transpire-dev/homebrew-tap.git
 )
 ```
 
-## Local Smoke Test
+## Local smoke test
 
-You can test signing a locally cross-compiled Go binary on Linux or macOS using the same pinned `rcodesign` release and Developer ID `.p12`:
+Test signing a locally cross-compiled Go binary on Linux or macOS using the same pinned `rcodesign` release and Developer ID `.p12`:
 
 ```bash
 ./deploy/release/install-rcodesign.sh --dest /tmp/ps-bin
@@ -74,4 +74,4 @@ DEVELOPER_ID_P12_PASSWORD='...' ./deploy/release/macsign.sh sign \
   --bin dist/darwin-arm64/pocket-signer
 ```
 
-On macOS, you can also double-check the signed binary with `codesign --verify --strict --verbose=2 dist/darwin-arm64/pocket-signer`.
+On macOS, double-check the signed binary with `codesign --verify --strict --verbose=2 dist/darwin-arm64/pocket-signer`.

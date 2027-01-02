@@ -78,3 +78,18 @@ jobs:
       - name: Run PocketSignerKit tests
         working-directory: ios/Packages/PocketSignerKit
         run: swift test
+
+  docs:
+    name: Documentation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: docs/requirements.txt
+      - run: python -m pip install -r docs/requirements.txt
+      - run: python -m zensical build --clean --strict
+      - run: python -m unittest scripts/test_check_docs.py -v
+      - run: python scripts/check-docs.py

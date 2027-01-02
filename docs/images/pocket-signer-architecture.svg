@@ -1,0 +1,165 @@
+<!-- Copyright 2027 Gavin Carothers. SPDX-License-Identifier: Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 442" role="img" aria-labelledby="pocket-signer-title pocket-signer-desc">
+  <title id="pocket-signer-title">Pocket Signer architecture and trust boundary</title>
+  <desc id="pocket-signer-desc">Diagram showing two physically separated devices connected over tailcat (WireGuard with no Tailscale account required; uses a DERP server to start connections and upgrade to direct peer-to-peer WireGuard). On the host machine, SSH and git connect over SSH_AUTH_SOCK to pocket-signer agent, which caches public keys and serves a 12-hour visitor-badge certificate in RAM for zero-prompt local logins, forwarding signing requests to the iPhone only when needed, with optional wake-up push carrying no payload. On the iPhone, the Go core independently parses raw bytes to sign before the SwiftUI Face ID approval screen displays verified fields and Apple Secure Enclave signs ssh-mldsa87-p384 or NIST P-384 directly in hardware. Below, servers trust one cert-authority line (no root needed) alongside an independent backup key such as a second iOS device or hardware security key.</desc>
+
+  <style>
+    :root {
+      --bg: hsl(200 20% 98%);
+      --card: hsl(0 0% 100%);
+      --card-muted: hsl(200 20% 94%);
+      --text: hsl(210 30% 12%);
+      --muted: hsl(205 15% 41%);
+      --border: hsl(205 20% 82%);
+      --blue: hsl(214 84% 32%);
+      --blue-tint: hsl(214 60% 95%);
+      --green: hsl(180 55% 29%);
+      --green-tint: hsl(175 40% 94%);
+      --gold: hsl(30 52% 38%);
+      --gold-tint: hsl(34 55% 94%);
+      --line: hsl(205 18% 48%);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: hsl(213 52% 11%);
+        --card: hsl(212 48% 15%);
+        --card-muted: hsl(211 41% 20%);
+        --text: hsl(203 25% 89%);
+        --muted: hsl(203 18% 64%);
+        --border: hsl(211 32% 30%);
+        --blue: hsl(210 80% 69%);
+        --blue-tint: hsl(212 48% 19%);
+        --green: hsl(166 45% 53%);
+        --green-tint: hsl(184 36% 17%);
+        --gold: hsl(30 52% 72%);
+        --gold-tint: hsl(30 28% 18%);
+        --line: hsl(203 22% 62%);
+      }
+    }
+    text {
+      font-family: 'PT Sans', system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      fill: var(--text);
+    }
+    .title { font-size: 13.5px; font-weight: 700; }
+    .sub { font-size: 11.5px; fill: var(--muted); }
+    .mono {
+      font-family: 'Red Hat Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10.5px;
+      fill: var(--muted);
+    }
+    .pill-text { font-size: 11.5px; font-weight: 600; }
+    .wire-label { font-size: 11px; font-weight: 600; fill: var(--text); }
+    .wire-sub { font-size: 10.5px; fill: var(--muted); }
+    .box { fill: var(--card); stroke: var(--border); stroke-width: 1.5; }
+    .box-blue { fill: var(--blue-tint); stroke: var(--blue); stroke-width: 1.75; }
+    .box-green { fill: var(--green-tint); stroke: var(--green); stroke-width: 1.75; }
+    .box-gold { fill: var(--gold-tint); stroke: var(--gold); stroke-width: 1.75; }
+    .host { fill: none; stroke: var(--border); stroke-width: 1.5; stroke-dasharray: 6 4; }
+    .pill { fill: var(--card-muted); stroke: var(--border); stroke-width: 1.25; }
+    .pill-green { fill: var(--card); stroke: var(--green); stroke-width: 1.25; }
+    .wire { fill: none; stroke: var(--line); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+    .wire-dashed { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 5 4; stroke-linecap: round; stroke-linejoin: round; }
+  </style>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--line)"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas background -->
+  <rect x="0" y="0" width="840" height="442" rx="12" fill="var(--bg)"/>
+
+  <!-- Left container: Development Mac -->
+  <g>
+    <rect class="host" x="20" y="18" width="330" height="332" rx="10"/>
+    <text class="mono" x="34" y="36">Development Mac · no long-lived private keys</text>
+
+    <!-- Clients -->
+    <rect class="box" x="36" y="48" width="298" height="58" rx="8"/>
+    <text class="title" x="185" y="71" text-anchor="middle">SSH &amp; git clients</text>
+    <text class="sub" x="185" y="90" text-anchor="middle">Standard SSH_AUTH_SOCK · no changes to ssh</text>
+
+    <!-- Mac SSH Agent -->
+    <rect class="box-blue" x="36" y="132" width="298" height="136" rx="8"/>
+    <text class="title" x="185" y="155" text-anchor="middle">pocket-signer agent</text>
+    <text class="sub" x="185" y="173" text-anchor="middle">Caches public keys · serves daily badge in RAM</text>
+
+    <rect class="pill" x="52" y="185" width="266" height="28" rx="6"/>
+    <text class="pill-text" x="185" y="203" text-anchor="middle">Daily 12h cert: local SSH all day (0 prompts)</text>
+
+    <rect class="pill" x="52" y="221" width="266" height="28" rx="6"/>
+    <text class="pill-text" x="185" y="239" text-anchor="middle">Per-request: forwards challenge to iPhone</text>
+
+    <!-- Optional Push -->
+    <rect class="box-gold" x="36" y="284" width="298" height="52" rx="8"/>
+    <text class="title" x="185" y="305" text-anchor="middle">Optional Wake-Up Push</text>
+    <text class="sub" x="185" y="323" text-anchor="middle">Default: none · or ntfy / APNs .p8 / webhook</text>
+  </g>
+
+  <!-- Right container: iPhone -->
+  <g>
+    <rect class="host" x="498" y="18" width="322" height="332" rx="10"/>
+    <text class="mono" x="512" y="36">iPhone · sandboxed, Face ID</text>
+
+    <!-- Phone-Verified Inspector -->
+    <rect class="box-blue" x="514" y="48" width="290" height="72" rx="8"/>
+    <text class="title" x="659" y="71" text-anchor="middle">Payload Inspector (Go core)</text>
+    <text class="sub" x="659" y="89" text-anchor="middle">Parses raw SSH, git &amp; cert bytes itself</text>
+    <text class="sub" x="659" y="105" text-anchor="middle">Separates untrusted Mac hints</text>
+
+    <!-- Face ID Approval Screen -->
+    <rect class="box" x="514" y="144" width="290" height="72" rx="8"/>
+    <text class="title" x="659" y="167" text-anchor="middle">Face ID Approval (SwiftUI)</text>
+    <text class="sub" x="659" y="185" text-anchor="middle">Shows target, principals &amp; expiry</text>
+    <text class="sub" x="659" y="201" text-anchor="middle">Red warning on revocations or unknown bytes</text>
+
+    <!-- Apple Secure Enclave -->
+    <rect class="box-green" x="514" y="240" width="290" height="96" rx="8"/>
+    <text class="title" x="659" y="262" text-anchor="middle">Apple Secure Enclave (Swift)</text>
+
+    <rect class="pill-green" x="530" y="272" width="258" height="24" rx="5"/>
+    <text class="mono" x="659" y="288" text-anchor="middle">ssh-mldsa87-p384  ·  ecdsa-sha2-nistp384</text>
+
+    <text class="sub" x="659" y="313" text-anchor="middle">Keys never enter Mac, Go, or Swift RAM</text>
+    <text class="sub" x="659" y="328" text-anchor="middle">(Device-only Keychain for P-521 / compat)</text>
+  </g>
+
+  <!-- Bottom row: Servers & Backup Key -->
+  <g>
+    <rect class="box" x="20" y="366" width="462" height="58" rx="8"/>
+    <text class="title" x="251" y="388" text-anchor="middle">Servers &amp; Hosts (one-time setup, no root needed)</text>
+    <text class="mono" x="251" y="408" text-anchor="middle">cert-authority,principals="alice" &lt;iPhone CA public key&gt;</text>
+
+    <rect class="box-gold" x="498" y="366" width="322" height="58" rx="8"/>
+    <text class="title" x="659" y="388" text-anchor="middle">Independent Backup ("one key is no key")</text>
+    <text class="sub" x="659" y="408" text-anchor="middle">2nd iOS device, hardware key, or offline key</text>
+  </g>
+
+  <!-- Internal & cross-device connections -->
+  <g>
+    <!-- Clients -> Agent -->
+    <path class="wire" d="M 185 106 L 185 130" marker-end="url(#arrow)"/>
+    <text class="mono" x="194" y="122">agent.sock (0600)</text>
+
+    <!-- Inspector -> Face ID -> Secure Enclave -->
+    <path class="wire" d="M 659 120 L 659 142" marker-end="url(#arrow)"/>
+    <path class="wire" d="M 659 216 L 659 238" marker-end="url(#arrow)"/>
+
+    <!-- Mac Agent -> iPhone Inspector over tailcat -->
+    <path class="wire" d="M 334 166 L 404 166 L 404 84 L 512 84" marker-end="url(#arrow)"/>
+    <text class="wire-label" x="456" y="75" text-anchor="middle">raw toSign</text>
+
+    <!-- Center transport label -->
+    <text class="wire-label" x="424" y="191" text-anchor="middle">tailcat</text>
+    <text class="wire-sub" x="424" y="206" text-anchor="middle">WireGuard · no account</text>
+
+    <!-- iPhone Secure Enclave -> Mac Agent (return signature) -->
+    <path class="wire" d="M 514 260 L 444 260 L 444 226 L 336 226" marker-end="url(#arrow)"/>
+    <text class="wire-label" x="470" y="275" text-anchor="middle">signature</text>
+
+    <!-- Optional push wake-up (dashed) -->
+    <path class="wire-dashed" d="M 334 310 L 495 310" marker-end="url(#arrow)"/>
+    <text class="wire-sub" x="424" y="303" text-anchor="middle">request_id only</text>
+  </g>
+</svg>

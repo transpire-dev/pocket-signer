@@ -22,7 +22,7 @@ Security reports are especially welcome for:
 
 ## Known Threat-Model Boundaries
 
-See the [Security Model](README.md#security-model) section of `README.md` for documented design trade-offs, including:
+See the [Security Model](docs/explanation/security-model.md) guide for documented design trade-offs, including:
 
 - Compatibility keys stored in device-only biometric Keychain (`ecdsa-sha2-nistp521`, `ssh-mldsa44-ed25519`, or fallback hardware) exist briefly in app memory during signing and are zeroed immediately afterward; a full iOS kernel compromise or jailbroken device is outside the threat model for software-backed keys.
 - Public Tailscale DERP relays cannot read WireGuard-encrypted signing traffic, though relay operators can observe connection timing and endpoint IP addresses unless you configure your own DERP map via `--derp-map-url`.
