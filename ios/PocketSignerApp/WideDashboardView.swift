@@ -187,9 +187,15 @@ struct WideDashboardView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("No Paired Macs")
                             .font(.subheadline.weight(.semibold))
-                        Text("Run 'pocket-signer pair' on your Mac and scan the QR code or paste the pocketsigner://pair URI.")
+                        Text("Run 'pocket-signer pair' on your Mac or Linux host and scan the QR code or paste the pocketsigner://pair URI. Connects over tailcat (WireGuard) — no Tailscale account required.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        Link(destination: PocketSignerDocs.installHostCLIURL) {
+                            Label("How to Install Host CLI", systemImage: "arrow.up.right.square")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .padding(.top, 2)
                     }
                     .padding(.vertical, 4)
                 } else {

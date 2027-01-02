@@ -407,11 +407,43 @@ struct NewKeySheet: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var appState: AppState
     @State private var label: String = UIDevice.current.userInterfaceIdiom == .pad ? "iPad Primary" : "iPhone Primary"
-    @State private var selectedAlgorithm: KeyAlgorithm = .mldsa87P384
+    @State private var selectedAlgorithm: KeyAlgorithm = Self.defaultAlgorithm
+
+    private static var defaultAlgorithm: KeyAlgorithm {
+        if #available(iOS 26.0, *) {
+            return .mldsa87P384
+        }
+        return .p384
+    }
+
+    private static func isAlgorithmSupported(_ algo: KeyAlgorithm) -> Bool {
+        switch algo {
+        case .mldsa87P384:
+            if #available(iOS 26.0, *) {
+                return true
+            }
+            return false
+        case .p384, .p521, .mldsa44Ed25519:
+            return true
+        }
+    }
 
     var body: some View {
         NavigationStack {
             Form {
+                if let errorMessage = appState.lastError {
+                    Section {
+                        Label {
+                            Text(errorMessage)
+                                .font(.subheadline)
+                                .textSelection(.enabled)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                        }
+                        .foregroundStyle(.red)
+                    }
+                }
+
                 Section("Key Label") {
                     TextField("e.g. iPhone Primary, iPad Primary, Work CA", text: $label)
                         .autocorrectionDisabled()
@@ -422,9 +454,9 @@ struct NewKeySheet: View {
                         algorithmRow(algo)
                     }
                 } header: {
-                    Text("Primary (Secure Enclave Preferred)")
+                    Text("Recommended (Secure Enclave Preferred)")
                 } footer: {
-                    Text("On iOS 26+ hardware, ML-DSA-87 + P-384 and P-384 use Secure Enclave when available. On Simulator or older devices, Pocket Signer falls back to device-only biometric Keychain and labels each key with its actual storage backend.")
+                    Text("ML-DSA-87 + P-384 is the recommended post-quantum hybrid (requires iOS 26+ and OpenSSH 10.7+). Use NIST P-384 for GitHub and servers running older OpenSSH. Both use Secure Enclave on supported hardware and fall back to device-only biometric Keychain otherwise — each key shows its actual storage badge.")
                 }
 
                 Section {
@@ -434,7 +466,7 @@ struct NewKeySheet: View {
                 } header: {
                     Text("Compatibility (Keychain Device-Only)")
                 } footer: {
-                    Text("Stored in device-only biometric Keychain (WhenPasscodeSetThisDeviceOnly, never iCloud-synced). Private key bytes are zeroed immediately after signing.")
+                    Text("Stored in device-only biometric Keychain (ThisDeviceOnly + biometryCurrentSet, never iCloud-synced). Resetting Face ID or restoring from iCloud will not preserve these keys; private key bytes are zeroed immediately after signing.")
                 }
             }
             .navigationTitle("New Signing Key")
@@ -445,20 +477,35 @@ struct NewKeySheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") {
                         Task {
+                            appState.lastError = nil
                             await appState.generateKey(algorithm: selectedAlgorithm, label: label)
                             if appState.lastError == nil {
                                 dismiss()
                             }
                         }
                     }
-                    .disabled(label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.isBusy)
+                    .disabled(
+                        !Self.isAlgorithmSupported(selectedAlgorithm)
+                            || label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || appState.isBusy
+                    )
                 }
+            }
+            .onChange(of: label) { _, _ in
+                appState.lastError = nil
+            }
+            .onChange(of: selectedAlgorithm) { _, _ in
+                appState.lastError = nil
+            }
+            .onDisappear {
+                appState.lastError = nil
             }
         }
     }
 
     private func algorithmRow(_ algo: KeyAlgorithm) -> some View {
-        Button {
+        let supported = Self.isAlgorithmSupported(algo)
+        return Button {
             selectedAlgorithm = algo
         } label: {
             HStack(alignment: .top, spacing: 10) {
@@ -475,9 +522,16 @@ struct NewKeySheet: View {
                     Text(algo.subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if !supported {
+                        Text("Requires iOS 26 or later on this device.")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.orange)
+                    }
                 }
             }
+            .opacity(supported ? 1 : 0.5)
         }
         .buttonStyle(.plain)
+        .disabled(!supported)
     }
 }

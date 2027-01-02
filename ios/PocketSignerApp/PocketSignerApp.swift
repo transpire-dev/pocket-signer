@@ -68,19 +68,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         #if targetEnvironment(simulator)
         deliverAPNsUnavailable("Simulator build: APNs push unavailable (use manual Refresh or daily certs).")
         #else
-        center.requestAuthorization(options: [.alert, .sound]) { granted, error in
-            Task { @MainActor in
-                if let error {
-                    self.deliverAPNsUnavailable("Notification authorization failed: \(error.localizedDescription)")
-                    return
-                }
-                if granted {
-                    UIApplication.shared.registerForRemoteNotifications()
-                } else {
-                    self.deliverAPNsUnavailable("Push notifications disabled in iOS Settings (pull-based refresh still works).")
-                }
-            }
-        }
+        // Register with APNs before requesting notification authorization so builds
+        // without the aps-environment entitlement fail quietly without prompting the user.
+        application.registerForRemoteNotifications()
         #endif
         return true
     }
@@ -90,16 +80,35 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
     ) {
         let tokenHex = deviceToken.map { String(format: "%02x", $0) }.joined()
-        deliverAPNsToken(tokenHex)
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
+            Task { @MainActor in
+                if let error {
+                    self.deliverAPNsUnavailable("Notification authorization failed: \(error.localizedDescription)")
+                    return
+                }
+                if granted {
+                    self.deliverAPNsToken(tokenHex)
+                } else {
+                    self.deliverAPNsUnavailable("Push notifications disabled in iOS Settings (pull-based refresh still works).")
+                }
+            }
+        }
     }
 
     func application(
         _ application: UIApplication,
         didFailToRegisterForRemoteNotificationsWithError error: Error
     ) {
-        deliverAPNsUnavailable(
-            "APNs not entitled on this build (\(error.localizedDescription)). Pull-based refresh and daily certs work normally."
-        )
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain && nsError.code == 3000 {
+            deliverAPNsUnavailable(
+                "APNs is not enabled on this build. Pull-based refresh and daily certs work normally."
+            )
+        } else {
+            deliverAPNsUnavailable(
+                "APNs registration unavailable (\(error.localizedDescription)). Pull-based refresh and daily certs work normally."
+            )
+        }
     }
 
     nonisolated func userNotificationCenter(

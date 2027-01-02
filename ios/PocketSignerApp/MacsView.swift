@@ -13,11 +13,19 @@ struct MacsView: View {
         NavigationStack {
             Group {
                 if appState.hosts.isEmpty {
-                    ContentUnavailableView(
-                        "No Paired Macs",
-                        systemImage: "desktopcomputer",
-                        description: Text("Run 'pocket-signer pair' on your Mac and scan the QR code or paste the pocketsigner://pair URI.")
-                    )
+                    ContentUnavailableView {
+                        Label("No Paired Macs", systemImage: "desktopcomputer")
+                    } description: {
+                        Text("Run 'pocket-signer pair' on your Mac or Linux host and scan the QR code or paste the pocketsigner://pair URI. Connects over tailcat (WireGuard) — no Tailscale account required.")
+                    } actions: {
+                        Button("Pair Mac or Linux Host", action: onShowPair)
+                            .buttonStyle(.borderedProminent)
+                            .disabled(appState.isBusy)
+                        Link(destination: PocketSignerDocs.installHostCLIURL) {
+                            Label("How to Install Host CLI", systemImage: "arrow.up.right.square")
+                        }
+                        .buttonStyle(.bordered)
+                    }
                 } else {
                     List {
                         ForEach(appState.hosts) { host in
@@ -213,8 +221,25 @@ struct PairMacSheet: View {
                             .textInputAutocapitalization(.never)
                     }
 
+                    if let errorMessage = appState.lastError {
+                        Label {
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.red.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+
                     Button {
                         Task {
+                            appState.lastError = nil
                             await appState.pair(
                                 uriString: uriText,
                                 deviceName: deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -231,6 +256,12 @@ struct PairMacSheet: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(uriText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.isBusy)
+
+                    Link(destination: PocketSignerDocs.installHostCLIURL) {
+                        Label("Need the host CLI? See Install Guide", systemImage: "arrow.up.right.square")
+                            .font(.caption)
+                    }
+                    .padding(.top, 2)
                 }
                 .padding()
             }
@@ -245,12 +276,17 @@ struct PairMacSheet: View {
             }
             .onChange(of: uriText) { _, _ in
                 scannerWarning = nil
+                appState.lastError = nil
             }
             .onChange(of: appState.pendingPairingURI) { _, newValue in
                 if let newValue {
                     scannerWarning = nil
+                    appState.lastError = nil
                     uriText = newValue.rawURI
                 }
+            }
+            .onDisappear {
+                appState.lastError = nil
             }
         }
     }

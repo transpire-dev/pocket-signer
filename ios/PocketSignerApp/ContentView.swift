@@ -38,6 +38,15 @@ enum ActiveSheet: Identifiable {
             return false
         }
     }
+
+    var displaysLastErrorInline: Bool {
+        switch self {
+        case .newKey, .pair:
+            return true
+        case .settings, .createPaperRecovery, .recoverPaperBackup, .testPaperBackup:
+            return false
+        }
+    }
 }
 
 private enum DeferredDeepLink {
@@ -170,7 +179,7 @@ struct ContentView: View {
         .alert(
             "Pocket Signer",
             isPresented: Binding(
-                get: { appState.lastError != nil },
+                get: { appState.lastError != nil && activeSheet?.displaysLastErrorInline != true },
                 set: { if !$0 { appState.lastError = nil } }
             )
         ) {

@@ -74,7 +74,7 @@ struct ApproveContentView: View {
                             ContentUnavailableView(
                                 "No Pending Requests",
                                 systemImage: "checkmark.shield",
-                                description: Text("Pull down or tap Refresh to check \(appState.selectedHost?.name ?? "your Mac") for pending signing challenges.")
+                                description: Text("Pull down or tap Refresh to check \(appState.selectedHost?.name ?? "your Mac") for pending signing requests (requests expire after 90s by default).")
                             )
                             Button {
                                 Task { await appState.refreshPending(waitSeconds: 15) }
