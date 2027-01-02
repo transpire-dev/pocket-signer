@@ -12,25 +12,51 @@ struct WideDashboardView: View {
     @Bindable var appState: AppState
     let onShowSettings: () -> Void
     let onShowNewKey: () -> Void
+    let onShowCreatePaperRecovery: () -> Void
+    let onShowRecoverPaperBackup: () -> Void
+    let onTestPaperBackup: (PaperBackupRecord) -> Void
+    let onRequestRemovePaperBackup: (PaperBackupRecord) -> Void
     let onShowPair: () -> Void
     let onRequestRename: (PublicKeyInfo) -> Void
     let onRequestDelete: (PublicKeyInfo) -> Void
 
     @State private var copiedKeyID: String?
+    @State private var copiedBackupToken: String?
 
     var body: some View {
         NavigationStack {
-            GeometryReader { proxy in
-                let rightWidth = min(max(proxy.size.width * 0.42, 340), 460)
-                HStack(alignment: .top, spacing: 0) {
-                    ApproveContentView(appState: appState, hasBottomTabBar: false)
+            VStack(spacing: 0) {
+                if RecoveryDragonsBanner.shouldShow(for: appState) {
+                    ViewThatFits(in: .vertical) {
+                        RecoveryDragonsBanner(appState: appState)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                        ScrollView {
+                            RecoveryDragonsBanner(appState: appState)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                        }
+                    }
+                    .frame(maxHeight: 220)
+                    Divider()
+                }
+
+                GeometryReader { proxy in
+                    let rightWidth = min(max(proxy.size.width * 0.42, 340), 460)
+                    HStack(alignment: .top, spacing: 0) {
+                        ApproveContentView(
+                            appState: appState,
+                            hasBottomTabBar: false,
+                            showDragonsBanner: false
+                        )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    Divider()
+                        Divider()
 
-                    sideColumn
-                        .frame(width: rightWidth)
-                        .frame(maxHeight: .infinity)
+                        sideColumn
+                            .frame(width: rightWidth)
+                            .frame(maxHeight: .infinity)
+                    }
                 }
             }
             .navigationTitle("Pocket Signer")
@@ -68,13 +94,20 @@ struct WideDashboardView: View {
                         Text("Generate an ML-DSA-87 + P-384 or P-384 key to get started. Private keys never leave this device.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        Button("Recover from Paper Backup…", action: onShowRecoverPaperBackup)
+                            .font(.caption)
+                            .buttonStyle(.bordered)
+                            .disabled(appState.isBusy)
+                            .padding(.top, 2)
                     }
                     .padding(.vertical, 4)
                 } else {
                     ForEach(appState.keys) { key in
+                        let provenance = appState.provenance(for: key)
                         KeyRowView(
                             key: key,
                             backend: appState.storageBackend(for: key),
+                            provenance: provenance,
                             isCopied: copiedKeyID == key.id,
                             onCopyPublicKey: {
                                 UIPasteboard.general.string = key.authorizedKeyLine
@@ -93,7 +126,10 @@ struct WideDashboardView: View {
                             Button(role: .destructive) {
                                 onRequestDelete(key)
                             } label: {
-                                Label("Delete", systemImage: "trash")
+                                Label(
+                                    provenance == .paperRecovery ? "Wipe" : "Delete",
+                                    systemImage: "trash"
+                                )
                             }
                         }
                     }
@@ -104,13 +140,46 @@ struct WideDashboardView: View {
                         .font(.headline)
                         .foregroundStyle(.primary)
                     Spacer()
-                    Button(action: onShowNewKey) {
-                        Label("New Key", systemImage: "plus")
+                    KeysAddMenu(
+                        isDisabled: appState.isBusy,
+                        onShowNewKey: onShowNewKey,
+                        onShowCreatePaperRecovery: onShowCreatePaperRecovery,
+                        onShowRecoverPaperBackup: onShowRecoverPaperBackup
+                    ) {
+                        Label("Add Key", systemImage: "plus")
                             .font(.subheadline)
                     }
-                    .disabled(appState.isBusy)
                 }
                 .textCase(nil)
+            }
+
+            if !appState.paperBackups.isEmpty {
+                Section("Paper Recovery Backups") {
+                    ForEach(appState.paperBackups) { record in
+                        PaperBackupRowView(
+                            record: record,
+                            copiedToken: copiedBackupToken,
+                            onCopyDirectKey: {
+                                copyBackupLine(record.authorizedKeyLine, token: "\(record.id):direct")
+                            },
+                            onCopyCALine: {
+                                copyBackupLine(
+                                    record.certAuthorityLine(principals: "<user>"),
+                                    token: "\(record.id):ca"
+                                )
+                            },
+                            onTestScan: { onTestPaperBackup(record) },
+                            onRemove: { onRequestRemovePaperBackup(record) }
+                        )
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                onRequestRemovePaperBackup(record)
+                            } label: {
+                                Label("Remove", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
             }
 
             Section {
@@ -129,6 +198,8 @@ struct WideDashboardView: View {
                             host: host,
                             isSelected: host.id == appState.selectedHostID,
                             localKeyCount: appState.keys.count,
+                            needsSync: appState.hostsNeedingSync.contains(host.id),
+                            syncError: appState.hostSyncErrors[host.id],
                             isBusy: appState.isBusy,
                             onSync: {
                                 Task { await appState.syncKeys(hostID: host.id) }
@@ -162,5 +233,16 @@ struct WideDashboardView: View {
             }
         }
         .listStyle(.insetGrouped)
+    }
+
+    private func copyBackupLine(_ value: String, token: String) {
+        UIPasteboard.general.string = value
+        copiedBackupToken = token
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if copiedBackupToken == token {
+                copiedBackupToken = nil
+            }
+        }
     }
 }
