@@ -4,6 +4,11 @@ All notable changes to Pocket Signer are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- iOS/iPadOS offline paper recovery (`PSREC1`) for `ssh-mldsa87-p384`: 40-byte BIP-350 Bech32m derived-seed format backed by stateless `ps_argon2id_derive` (`64 MiB`, `t=3`, `p=4`) and CryptoKit HKDF-SHA512, archival `595 × 792 pt` vector PDF / AirPrint sheet with Version 5-Q QR and `SF Mono` fallback, mandatory scan-back verification, public-only `PaperBackupStore`, authoritative fail-closed `key-provenance.json` with persistent red "Here Be Dragons" banners across iPhone and iPad UI, serialized per-host fingerprint sync, mode-isolated `QRScannerView`, and real Swift↔Go cross-language bridge verification (`scripts/test-paper-recovery-bridge.sh`, `docs/how-to/backup-and-recovery.md`, `docs/reference/paper-recovery-format.md`).
+- Two-tab Diátaxis documentation site built with Zensical and published on Read the Docs (`.readthedocs.yaml`, `zensical.toml`, `docs/`, `scripts/check-docs.py`, and CI docs checks).
+- Automated Homebrew tap formula rendering and publishing to `transpire-dev/homebrew-tap` on stable releases (`deploy/release/render-homebrew-formula.sh`, `deploy/release/update-homebrew-tap.sh`).
+
 ### Changed
 - Moved Go CI (including the `mobile/cbridge` C-archive ABI harness, `GOOS=darwin` vet, and Linux/Darwin cross-builds) onto `ubuntu-latest` and gated macOS `Swift (PocketSignerKit)` CI on `ios/**` changes via `scripts/detect-ios-changes.sh` (`.github/workflows/ci.yml`).
 - Moved release signing and Apple notarization off `macos-latest` onto `ubuntu-latest` using SHA-256-pinned `rcodesign` (`apple-codesign` 0.29.0) with fail-closed notary log verification (`.github/workflows/release.yml`, `deploy/release/`).
