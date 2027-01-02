@@ -111,6 +111,7 @@ func TestSaveAndLoadConfigCreates0600File(t *testing.T) {
 		SignTimeoutSeconds: 45,
 		SocketPath:         filepath.Join(dir, "custom-agent.sock"),
 		ControlSocketPath:  filepath.Join(dir, "custom-control.sock"),
+		UpstreamAgentPath:  filepath.Join(dir, "upstream.sock"),
 		DERPMapURL:         "https://derp.example/map.json",
 		APNs: APNsConfig{
 			TeamID:   "TEAM123456",

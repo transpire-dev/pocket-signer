@@ -142,6 +142,11 @@ type testHarness struct {
 
 func newTestHarness(t *testing.T, devices []state.Device, signTimeout time.Duration, notifiers map[string]*spyNotifier) *testHarness {
 	t.Helper()
+	return newTestHarnessWithConfig(t, devices, signTimeout, notifiers, nil)
+}
+
+func newTestHarnessWithConfig(t *testing.T, devices []state.Device, signTimeout time.Duration, notifiers map[string]*spyNotifier, configure func(*agent.DaemonConfig)) *testHarness {
+	t.Helper()
 
 	// Use a short directory under /tmp so macOS Unix socket paths stay well below
 	// the 104-byte sun_path limit regardless of test name length.
@@ -176,7 +181,7 @@ func newTestHarness(t *testing.T, devices []state.Device, signTimeout time.Durat
 		notifiers: notifiers,
 	}
 
-	d, err := agent.NewDaemon(agent.DaemonConfig{
+	dcfg := agent.DaemonConfig{
 		Store: store,
 		ListenSigning: func(_ context.Context, allowed []key.NodePublic, onConn func(*transport.PeerConn)) (transport.Listener, error) {
 			h.listenSigningCnt.Add(1)
@@ -198,7 +203,11 @@ func newTestHarness(t *testing.T, devices []state.Device, signTimeout time.Durat
 			_, _ = fmt.Fprintf(&h.logs, format+"\n", args...)
 		},
 		HostName: "Test-Host",
-	})
+	}
+	if configure != nil {
+		configure(&dcfg)
+	}
+	d, err := agent.NewDaemon(dcfg)
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
 	}

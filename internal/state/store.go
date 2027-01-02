@@ -61,6 +61,7 @@ type Config struct {
 	SignTimeoutSeconds int        `json:"sign_timeout_seconds"`
 	SocketPath         string     `json:"socket_path"`
 	ControlSocketPath  string     `json:"control_socket_path"`
+	UpstreamAgentPath  string     `json:"upstream_agent_path,omitempty"`
 	DERPMapURL         string     `json:"derp_map_url,omitempty"`
 	APNs               APNsConfig `json:"apns,omitempty"`
 }

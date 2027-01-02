@@ -37,6 +37,7 @@ type StatusInfo struct {
 	HostName            string `json:"host_name"`
 	AgentSocketPath     string `json:"agent_socket_path"`
 	ControlSocketPath   string `json:"control_socket_path"`
+	UpstreamAgentPath   string `json:"upstream_agent_path,omitempty"`
 	SigningAddr         string `json:"signing_addr,omitempty"`
 	SigningActive       bool   `json:"signing_active"`
 	ActiveDeviceCount   int    `json:"active_device_count"`

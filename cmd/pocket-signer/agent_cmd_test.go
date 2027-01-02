@@ -65,6 +65,28 @@ func TestDeriveHostIDPersistentAcrossServerKeyReloads(t *testing.T) {
 	}
 }
 
+func TestResolveUpstreamAgentPrefersConfigThenAmbientEnv(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configured string
+		env        string
+		agentSock  string
+		want       string
+	}{
+		{name: "configured", configured: "/tmp/configured.sock", env: "/tmp/env.sock", agentSock: "/tmp/pocket.sock", want: "/tmp/configured.sock"},
+		{name: "ambient_env", env: "/tmp/env.sock", agentSock: "/tmp/pocket.sock", want: "/tmp/env.sock"},
+		{name: "skip_self_env", env: "/tmp/pocket.sock", agentSock: "/tmp/pocket.sock", want: ""},
+		{name: "none", agentSock: "/tmp/pocket.sock", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveUpstreamAgent(tc.configured, tc.env, tc.agentSock)
+			if got != tc.want {
+				t.Fatalf("resolveUpstreamAgent = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestResolveAgentSocketPrefersLocalSocketOverAmbientEnv(t *testing.T) {
 	dir := t.TempDir()
 	localSock := filepath.Join(dir, "agent.sock")
